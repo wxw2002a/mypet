@@ -1,0 +1,10 @@
+# Local exports, reference photos, and previews
+/Pets/
+/LittleHippoDesktop/art/qa/
+/LittleHippoNative/art/qa/
+/LittleHippoNative/memory-benchmark.json
+
+/.venv/
+__pycache__/
+.DS_Store
+Thumbs.db

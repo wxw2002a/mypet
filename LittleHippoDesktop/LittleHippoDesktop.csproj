@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>LittleHippo</AssemblyName>
+    <RootNamespace>LittleHippoDesktop</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../assets/spritesheet.png"
+                      LogicalName="PetAtlas.png" />
+    <EmbeddedResource Include="art/belly-rub.png" LogicalName="BellyRub.png" />
+  </ItemGroup>
+</Project>
