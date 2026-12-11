@@ -8,7 +8,10 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
+
+#include "pet_size.h"
 
 class SpriteRenderer {
     using Factory = Microsoft::WRL::ComPtr<IWICImagingFactory>;
@@ -20,9 +23,6 @@ class SpriteRenderer {
     };
 
 public:
-    static constexpr int CellWidth = 192;
-    static constexpr int CellHeight = 208;
-
     explicit SpriteRenderer(HINSTANCE instance) : instance_(instance) {}
 
     SpriteRenderer(const SpriteRenderer&) = delete;
@@ -33,17 +33,33 @@ public:
         if (dc_) DeleteDC(dc_);
     }
 
-    bool Initialize(UINT dpi) {
+    bool Initialize(SIZE size) {
         const auto result = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
             CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory_.GetAddressOf()));
         if (FAILED(result)) return false;
         dc_ = CreateCompatibleDC(nullptr);
-        return dc_ && Resize(dpi);
+        return dc_ && ReplaceBitmap(size, nullptr, 0, nullptr);
     }
 
-    bool Resize(UINT dpi) {
-        const SIZE requested{MulDiv(CellWidth, dpi, 96), MulDiv(CellHeight, dpi, 96)};
-        if (bitmap_ && requested.cx == size_.cx && requested.cy == size_.cy) return true;
+    bool ResizeAndPresent(HWND window, int resource, SIZE size, POINT destination) {
+        if (size.cx == size_.cx && size.cy == size_.cy) return Present(window, resource, &destination);
+        return ReplaceBitmap(size, window, resource, &destination);
+    }
+
+    SIZE Size() const { return size_; }
+
+    bool Present(HWND window, int resource, POINT* destination = nullptr) {
+        const auto* frame = GetFrame(resource);
+        if (!frame) return false;
+        std::memcpy(dibPixels_, frame->pixels.data(), frame->pixels.size());
+        return UpdateWindow(window, size_, destination);
+    }
+
+private:
+    bool ReplaceBitmap(SIZE requested, HWND window, int resource, POINT* destination) {
+        if (requested.cx <= 0 || requested.cy <= 0) return false;
+        DecodedFrame frame;
+        if (window && !Decode(resource, requested, frame.pixels)) return false;
 
         BITMAPINFO information{};
         information.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -55,29 +71,41 @@ public:
         void* pixels = nullptr;
         const auto bitmap = CreateDIBSection(dc_, &information, DIB_RGB_COLORS, &pixels, nullptr, 0);
         if (!bitmap) return false;
+        const auto previous = SelectObject(dc_, bitmap);
+        if (!previous || previous == HGDI_ERROR) {
+            DeleteObject(bitmap);
+            return false;
+        }
 
-        ReleaseBitmap();
+        if (window) {
+            std::memcpy(pixels, frame.pixels.data(), frame.pixels.size());
+            if (!UpdateWindow(window, requested, destination)) {
+                SelectObject(dc_, previous);
+                DeleteObject(bitmap);
+                return false;
+            }
+        }
+
+        if (bitmap_) DeleteObject(bitmap_);
+        else previousBitmap_ = previous;
         bitmap_ = bitmap;
         dibPixels_ = pixels;
-        previousBitmap_ = SelectObject(dc_, bitmap_);
         size_ = requested;
         for (auto& cached : cache_) cached = {};
+        if (window) {
+            frame.resource = resource;
+            frame.lastUsed = ++access_;
+            cache_.front() = std::move(frame);
+        }
         return true;
     }
 
-    SIZE Size() const { return size_; }
-
-    bool Present(HWND window, int resource) {
-        const auto* frame = GetFrame(resource);
-        if (!frame) return false;
-        std::memcpy(dibPixels_, frame->pixels.data(), frame->pixels.size());
-
+    bool UpdateWindow(HWND window, SIZE size, POINT* destination) const {
         POINT source{};
         BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        return UpdateLayeredWindow(window, nullptr, nullptr, &size_, dc_, &source, 0, &blend, ULW_ALPHA);
+        return UpdateLayeredWindow(window, nullptr, destination, &size, dc_, &source, 0, &blend, ULW_ALPHA);
     }
 
-private:
     void ReleaseBitmap() {
         if (!bitmap_) return;
         SelectObject(dc_, previousBitmap_);
@@ -95,13 +123,13 @@ private:
             if (entry.lastUsed < oldest->lastUsed) oldest = &entry;
         }
         oldest->resource = 0;
-        if (!Decode(resource, oldest->pixels)) return nullptr;
+        if (!Decode(resource, size_, oldest->pixels)) return nullptr;
         oldest->resource = resource;
         oldest->lastUsed = ++access_;
         return oldest;
     }
 
-    bool Decode(int resource, std::vector<BYTE>& output) {
+    bool Decode(int resource, SIZE size, std::vector<BYTE>& output) {
         using Microsoft::WRL::ComPtr;
         const auto location = FindResourceW(instance_, MAKEINTRESOURCEW(resource), RT_RCDATA);
         if (!location) return false;
@@ -125,9 +153,9 @@ private:
 
         IWICBitmapSource* source = converter.Get();
         ComPtr<IWICBitmapScaler> scaled;
-        const auto width = static_cast<UINT>(size_.cx);
-        const auto height = static_cast<UINT>(size_.cy);
-        if (width != CellWidth || height != CellHeight) {
+        const auto width = static_cast<UINT>(size.cx);
+        const auto height = static_cast<UINT>(size.cy);
+        if (size.cx != PetSize::Cell.cx || size.cy != PetSize::Cell.cy) {
             if (FAILED(factory_->CreateBitmapScaler(&scaled)) ||
                 FAILED(scaled->Initialize(source, width, height, WICBitmapInterpolationModeFant))) {
                 return false;

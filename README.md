@@ -4,6 +4,8 @@ Little Hippo is a native Windows and Apple silicon Mac desktop pet. It uses a sh
 
 The Windows tray icon and the Mac menu bar icon give access to the controls, all moves, and an optional login startup setting. Shift-right-click the pet to open the same menu.
 
+Choose **Pet Size** in that menu to set the pet to 75%, 100%, 125%, 150%, or 200%. The app remembers the chosen size on the current device.
+
 ## Build on Windows
 
 Install the Visual Studio C++ x64 build tools and Python 3 with Pillow, then run these commands from the repository root.

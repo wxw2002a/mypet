@@ -2,6 +2,7 @@
 #include "../LittleHippoNative/animations.h"
 #include "../LittleHippoNative/input.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,9 @@
 namespace {
     constexpr CGFloat CellWidth = 192;
     constexpr CGFloat CellHeight = 208;
+    constexpr NSInteger DefaultPetSize = 100;
+    constexpr std::array<NSInteger, 5> PetSizes{75, 100, 125, 150, 200};
+    NSString* const PetSizePreference = @"PetSizePercent";
     constexpr NSInteger LoginEnabled = 1;
     constexpr NSInteger LoginNeedsApproval = 2;
     enum class Motion { Idle, Action, Drag, LyingDown, Sleeping, Waking };
@@ -34,6 +38,24 @@ namespace {
     };
 
     NSTimeInterval Now() { return [[NSProcessInfo processInfo] systemUptime]; }
+
+    bool ValidPetSize(NSInteger percent) {
+        return std::find(PetSizes.begin(), PetSizes.end(), percent) != PetSizes.end();
+    }
+
+    NSSize FittedPetSize(NSInteger percent, NSSize visible) {
+        const CGFloat scale = std::min({static_cast<CGFloat>(percent) / 100,
+            visible.width / CellWidth, visible.height / CellHeight});
+        return {CellWidth * scale, CellHeight * scale};
+    }
+
+    NSRect ClampPetFrame(NSRect frame, NSRect visible) {
+        const CGFloat spareWidth = std::max<CGFloat>(0, visible.size.width - frame.size.width);
+        const CGFloat spareHeight = std::max<CGFloat>(0, visible.size.height - frame.size.height);
+        frame.origin.x = std::clamp(frame.origin.x, visible.origin.x, visible.origin.x + spareWidth);
+        frame.origin.y = std::clamp(frame.origin.y, visible.origin.y, visible.origin.y + spareHeight);
+        return frame;
+    }
 
     void LogStartup(const char* message) {
         std::fprintf(stderr, "Little Hippo: %s\n", message);
@@ -91,7 +113,9 @@ namespace {
     HippoView* _view;
     NSStatusItem* _status;
     NSMenu* _menu;
+    NSMenu* _sizeMenu;
     NSMenuItem* _startup;
+    NSInteger _sizePercent;
     NSTimer* _frameTimer;
     NSTimer* _clickTimer;
     NSTimer* _dragTimer;
@@ -179,9 +203,12 @@ namespace {
         LogStartup("No display was available after AppKit completed startup");
         return NO;
     }
+    const auto saved = [[NSUserDefaults standardUserDefaults] integerForKey:PetSizePreference];
+    _sizePercent = ValidPetSize(saved) ? saved : DefaultPetSize;
     const auto screen = [display visibleFrame];
-    const NSRect position{{screen.origin.x + screen.size.width - CellWidth - 24,
-        screen.origin.y + 24}, {CellWidth, CellHeight}};
+    const auto size = FittedPetSize(_sizePercent, screen.size);
+    const auto position = ClampPetFrame(
+        {{screen.origin.x + screen.size.width - size.width - 24, screen.origin.y + 24}, size}, screen);
     _window = [[HippoWindow alloc] initWithContentRect:position styleMask:NSWindowStyleMaskBorderless
         backing:NSBackingStoreBuffered defer:NO];
     if (!_window) return NO;
@@ -195,7 +222,7 @@ namespace {
         NSWindowCollectionBehaviorFullScreenAuxiliary];
     [_window setAcceptsMouseMovedEvents:YES];
 
-    _view = [[HippoView alloc] initWithFrame:NSRect{{0, 0}, {CellWidth, CellHeight}}];
+    _view = [[HippoView alloc] initWithFrame:NSRect{{0, 0}, size}];
     _view.hippo = self;
     [_window setContentView:_view];
     [_window makeFirstResponder:_view];
@@ -391,8 +418,12 @@ namespace {
 - (void)hover:(NSEvent*)event {
     if (_held || _clickTimer || _motion != Motion::Idle) return;
     const auto point = [_view convertPoint:[event locationInWindow] fromView:nil];
+    const auto bounds = [_view bounds];
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
+    const auto x = (point.x - bounds.origin.x) * CellWidth / bounds.size.width;
+    const auto y = (point.y - bounds.origin.y) * CellHeight / bounds.size.height;
     const auto ms = static_cast<std::uint64_t>([event timestamp] * 1000);
-    switch (_strokes.Move(point.x, point.y, ms)) {
+    switch (_strokes.Move(x, y, ms)) {
     case Stroke::Rub: [self action:Moves::Rub]; break;
     case Stroke::Up: [self action:Moves::Stretch]; break;
     case Stroke::None: break;
@@ -437,9 +468,54 @@ namespace {
     [self item:@"Sleep or Wake" action:@selector(sleep:) key:@""];
     [self item:@"Play All Moves" action:@selector(showcase:) key:@""];
     [_menu addItem:[NSMenuItem separatorItem]];
+    [self makeSizeMenu];
     _startup = [self item:@"Open at Login" action:@selector(toggleStartup:) key:@""];
     [self item:@"Controls" action:@selector(controls:) key:@""];
     [self item:@"Quit Little Hippo" action:@selector(exitApp:) key:@"q"];
+}
+
+- (void)makeSizeMenu {
+    _sizeMenu = [[NSMenu alloc] initWithTitle:@"Pet Size"];
+    for (const auto percent : PetSizes) {
+        auto* title = [NSString stringWithFormat:@"%ld%%", percent];
+        auto* item = [[NSMenuItem alloc] initWithTitle:title action:@selector(changePetSize:) keyEquivalent:@""];
+        [item setTarget:self];
+        [item setTag:percent];
+        [_sizeMenu addItem:item];
+    }
+    auto* parent = [[NSMenuItem alloc] initWithTitle:@"Pet Size" action:nullptr keyEquivalent:@""];
+    [_menu addItem:parent];
+    [_menu setSubmenu:_sizeMenu forItem:parent];
+    [self updateSizeMenu];
+}
+
+- (void)updateSizeMenu {
+    for (const auto percent : PetSizes) {
+        [[_sizeMenu itemWithTag:percent] setState:percent == _sizePercent
+            ? NSControlStateValueOn : NSControlStateValueOff];
+    }
+}
+
+- (void)changePetSize:(NSMenuItem*)item {
+    const auto percent = [item tag];
+    if (!ValidPetSize(percent)) return;
+    NSScreen* display = [_window screen];
+    if (!display) display = [NSScreen mainScreen];
+    if (!display) return;
+
+    const auto screen = [display visibleFrame];
+    auto frame = [_window frame];
+    const auto size = FittedPetSize(percent, screen.size);
+    frame.origin.x += (frame.size.width - size.width) / 2;
+    frame.size = size;
+    [_window setFrame:ClampPetFrame(frame, screen) display:NO];
+    [_view setFrameSize:size];
+    [_view setNeedsDisplay:YES];
+    _strokes.Reset();
+
+    _sizePercent = percent;
+    [[NSUserDefaults standardUserDefaults] setInteger:percent forKey:PetSizePreference];
+    [self updateSizeMenu];
 }
 
 - (void)menuWillOpen:(NSMenu*)menu {
@@ -501,7 +577,7 @@ namespace {
 
 int main() {
     @autoreleasepool {
-        LogStartup("Little Hippo 2.0.1 starting");
+        LogStartup("Little Hippo 2.1.0 starting");
         auto* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         __attribute__((objc_precise_lifetime)) HippoController* hippo = [HippoController new];

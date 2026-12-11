@@ -1,12 +1,15 @@
 [CmdletBinding()]
 param(
-    [string] $VisualStudioPath
+    [string] $VisualStudioPath,
+    [string] $OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $workRoot = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $PSScriptRoot 'build'
-$publishDir = Join-Path $workRoot 'Pets/Little-Hippo/desktop-v2'
+$publishDir = if ($OutputDirectory) { $OutputDirectory } else {
+    Join-Path $workRoot 'Pets/Little-Hippo/desktop-v2'
+}
 $appName = 'LittleHippoV2.exe'
 $sources = @(Join-Path $PSScriptRoot 'main.cpp')
 if (!(Test-Path -LiteralPath $sources[0] -PathType Leaf)) {

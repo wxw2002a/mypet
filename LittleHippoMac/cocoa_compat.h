@@ -74,6 +74,12 @@ extern "C" Class NSClassFromString(NSString* name);
 - (NSTimeInterval)systemUptime;
 @end
 
+@interface NSUserDefaults : NSObject
++ (instancetype)standardUserDefaults;
+- (NSInteger)integerForKey:(NSString*)key;
+- (void)setInteger:(NSInteger)value forKey:(NSString*)key;
+@end
+
 @interface NSTimer : NSObject
 + (instancetype)timerWithTimeInterval:(NSTimeInterval)time target:(id)target
     selector:(SEL)selector userInfo:(id)info repeats:(BOOL)repeats;
@@ -125,6 +131,7 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (void)removeTrackingArea:(NSTrackingArea*)area;
 - (NSRect)bounds;
 - (NSPoint)convertPoint:(NSPoint)point fromView:(NSView*)view;
+- (void)setFrameSize:(NSSize)size;
 - (void)setNeedsDisplay:(BOOL)flag;
 - (void)keyDown:(NSEvent*)event;
 @end
@@ -145,6 +152,8 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (void)makeKeyAndOrderFront:(id)sender;
 - (void)orderFrontRegardless;
 - (NSRect)frame;
+- (NSScreen*)screen;
+- (void)setFrame:(NSRect)frame display:(BOOL)flag;
 - (void)setFrameOrigin:(NSPoint)point;
 @end
 
@@ -161,6 +170,8 @@ extern "C" NSString* const NSRunLoopCommonModes;
 + (instancetype)separatorItem;
 - (instancetype)initWithTitle:(NSString*)title action:(SEL)action keyEquivalent:(NSString*)key;
 - (void)setTarget:(id)target;
+- (void)setTag:(NSInteger)tag;
+- (NSInteger)tag;
 - (void)setState:(NSInteger)state;
 @end
 
@@ -168,6 +179,8 @@ extern "C" NSString* const NSRunLoopCommonModes;
 + (void)popUpContextMenu:(NSMenu*)menu withEvent:(NSEvent*)event forView:(NSView*)view;
 - (instancetype)initWithTitle:(NSString*)title;
 - (void)addItem:(NSMenuItem*)item;
+- (NSMenuItem*)itemWithTag:(NSInteger)tag;
+- (void)setSubmenu:(NSMenu*)submenu forItem:(NSMenuItem*)item;
 - (void)setDelegate:(id)delegate;
 @end
 

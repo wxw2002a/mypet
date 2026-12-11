@@ -4,6 +4,6 @@ targets: [ x86_64-macos, arm64-macos ]
 install-name: /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 exports:
   - targets: [ x86_64-macos, arm64-macos ]
-    objc-classes: [ NSObject, NSString, NSBundle, NSTimer, NSRunLoop, NSProcessInfo ]
+    objc-classes: [ NSObject, NSString, NSBundle, NSTimer, NSRunLoop, NSProcessInfo, NSUserDefaults ]
     symbols: [ _NSRunLoopCommonModes, _NSClassFromString ]
 ...

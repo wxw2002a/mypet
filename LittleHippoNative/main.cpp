@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string>
 
 #include "animations.h"
 #include "input.h"
@@ -20,6 +21,7 @@ namespace {
     constexpr UINT_PTR DragPauseTimer = 3;
     constexpr UINT TrayMessage = WM_APP + 1;
     constexpr UINT TrayId = 1;
+    constexpr UINT MenuSizeFirst = 121;
     constexpr unsigned DragPause = 190;
 
     enum class Motion { Idle, Action, Drag, LyingDown, Sleeping, Waking };
@@ -28,6 +30,14 @@ namespace {
                    MenuShowcase, MenuControls, MenuStartup, MenuExit };
 
     POINT Position(LPARAM parameter) { return {GET_X_LPARAM(parameter), GET_Y_LPARAM(parameter)}; }
+
+    bool MonitorWorkArea(HMONITOR monitor, RECT& workArea) {
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(monitor, &info)) return false;
+        workArea = info.rcWork;
+        return true;
+    }
 
     class PetWindow {
     public:
@@ -49,25 +59,26 @@ namespace {
             taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
             if (!RegisterClassExW(&windowClass)) return false;
 
-            dpi_ = GetDpiForSystem();
-            if (!renderer_.Initialize(dpi_)) return false;
-            const auto size = renderer_.Size();
-
             RECT workArea{};
             if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) return false;
+            dpi_ = GetDpiForSystem();
+            sizePercent_ = PetSize::ReadPreference();
+            const auto size = PetSize::Fit(dpi_, sizePercent_, workArea);
+            if (!renderer_.Initialize(size)) return false;
+
             const auto margin = MulDiv(24, dpi_, 96);
-            auto left = workArea.right - size.cx - margin;
-            const auto top = workArea.bottom - size.cy - margin;
-            const RECT suggested{left, top, left + size.cx, top + size.cy};
+            auto origin = PetSize::ClampOrigin({workArea.right - size.cx - margin, workArea.bottom - size.cy - margin},
+                size, workArea);
+            const RECT suggested{origin.x, origin.y, origin.x + size.cx, origin.y + size.cy};
             RECT oldBounds{}, overlap{};
             if (const auto oldPet = FindWindowW(nullptr, L"Little Hippo");
                 oldPet && IsWindowVisible(oldPet) && GetWindowRect(oldPet, &oldBounds) &&
                 IntersectRect(&overlap, &suggested, &oldBounds)) {
-                left = std::max(workArea.left + margin, oldBounds.left - size.cx - margin);
+                origin = PetSize::ClampOrigin({oldBounds.left - size.cx - margin, origin.y}, size, workArea);
             }
 
             const auto created = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                WindowClass, WindowTitle, WS_POPUP, left, top, size.cx, size.cy, nullptr, nullptr,
+                WindowClass, WindowTitle, WS_POPUP, origin.x, origin.y, size.cx, size.cy, nullptr, nullptr,
                 instance_, this);
             if (!created) return false;
             if (!renderer_.Present(window_, Moves::idle[0].resource)) {
@@ -283,8 +294,10 @@ namespace {
             }
             if (motion_ != Motion::Idle || pendingClick_) return;
 
-            const auto scale = 96.0 / dpi_;
-            switch (strokes_.Move(local.x * scale, local.y * scale, GetTickCount64())) {
+            const auto size = renderer_.Size();
+            const auto x = static_cast<double>(local.x) * PetSize::Cell.cx / size.cx;
+            const auto y = static_cast<double>(local.y) * PetSize::Cell.cy / size.cy;
+            switch (strokes_.Move(x, y, GetTickCount64())) {
             case Stroke::Rub: Play(Moves::Rub); break;
             case Stroke::Up: Play(Moves::Stretch); break;
             case Stroke::None: break;
@@ -338,14 +351,36 @@ namespace {
             }
         }
 
-        void ChangeDpi(UINT dpi, const RECT& suggested) {
-            if (!renderer_.Resize(dpi)) return;
-            dpi_ = dpi;
-            const auto size = renderer_.Size();
-            SetWindowPos(window_, nullptr, suggested.left, suggested.top, size.cx, size.cy,
-                SWP_NOZORDER | SWP_NOACTIVATE);
+        bool Refit(UINT dpi, DWORD percent, const RECT& anchor, const RECT& workArea) {
+            const auto size = PetSize::Fit(dpi, percent, workArea);
+            if (size.cx <= 0 || size.cy <= 0) return false;
+            const auto origin = PetSize::BottomCentered(anchor, size, workArea);
+            if (!renderer_.ResizeAndPresent(window_, playlist_[clip_][frame_].resource, size, origin)) return false;
             strokes_.Reset();
-            if (!playlist_.empty()) renderer_.Present(window_, playlist_[clip_][frame_].resource);
+            return true;
+        }
+
+        void ChangeDpi(UINT dpi, const RECT& suggested) {
+            RECT workArea{};
+            if (MonitorWorkArea(MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST), workArea) &&
+                Refit(dpi, sizePercent_, suggested, workArea)) dpi_ = dpi;
+        }
+
+        void SetPetSize(DWORD percent) {
+            if (percent != sizePercent_) {
+                RECT bounds{}, workArea{};
+                if (!GetWindowRect(window_, &bounds) ||
+                    !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea) ||
+                    !Refit(dpi_, percent, bounds, workArea)) {
+                    MessageBoxW(window_, L"Little Hippo could not change size.", WindowTitle, MB_OK | MB_ICONWARNING);
+                    return;
+                }
+                sizePercent_ = percent;
+            }
+            if (PetSize::SavePreference(percent) != ERROR_SUCCESS) {
+                MessageBoxW(window_, L"The size changed for this session. Windows could not save the preference.",
+                    WindowTitle, MB_OK | MB_ICONWARNING);
+            }
         }
 
         bool OnKey(WPARAM key) {
@@ -423,6 +458,15 @@ namespace {
             AppendMenuW(menu, MF_STRING, MenuSleep, IsAsleep() ? L"Wake Up" : L"Sleep");
             AppendMenuW(menu, MF_STRING, MenuShowcase, L"Play All Moves");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            if (const auto sizes = CreatePopupMenu()) {
+                for (UINT index = 0; index < PetSize::Presets.size(); ++index) {
+                    const auto percent = PetSize::Presets[index];
+                    const auto label = std::to_wstring(percent) + L'%';
+                    const auto selected = percent == sizePercent_ ? MF_CHECKED : MF_UNCHECKED;
+                    AppendMenuW(sizes, MF_STRING | selected, MenuSizeFirst + index, label.c_str());
+                }
+                if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sizes), L"Pet Size")) DestroyMenu(sizes);
+            }
             AppendMenuW(menu, MF_STRING | (startup_.Enabled() ? MF_CHECKED : MF_UNCHECKED),
                 MenuStartup, L"Start with Windows");
             AppendMenuW(menu, MF_STRING, MenuControls, L"Controls");
@@ -439,6 +483,10 @@ namespace {
 
         void Perform(UINT command) {
             CancelClick();
+            if (command >= MenuSizeFirst && command - MenuSizeFirst < PetSize::Presets.size()) {
+                SetPetSize(PetSize::Presets[command - MenuSizeFirst]);
+                return;
+            }
             switch (command) {
             case MenuGreeting: Play(Moves::Greet); break;
             case MenuJump: Play(Moves::Jump); break;
@@ -481,6 +529,7 @@ namespace {
         UINT taskbarCreated_ = 0;
         bool trayVersion4_ = false;
         UINT dpi_ = 96;
+        DWORD sizePercent_ = PetSize::Default;
         Playlist playlist_ = Moves::Idle;
         Motion motion_ = Motion::Idle;
         size_t clip_ = 0;
