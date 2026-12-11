@@ -29,27 +29,28 @@ bool PetStrokes::Rub(double x, double y, std::uint64_t now) {
     }
     if (!inBelly_ || now - lastRubTime_ > 750) {
         inBelly_ = true;
-        rubX_ = x;
+        rubX_ = lastRubX_ = x;
         lastRubTime_ = now;
-        strokeDistance_ = 0;
         rubDirection_ = 0;
-        completedStroke_ = false;
         return false;
     }
 
-    constexpr double minimumStroke = 9;
-    const auto delta = x - rubX_;
-    if (std::abs(delta) < 1.5) return false;
-    rubX_ = x;
-    lastRubTime_ = now;
-    const auto direction = delta < 0 ? -1 : 1;
-    if (direction != rubDirection_) {
-        completedStroke_ |= strokeDistance_ >= minimumStroke;
-        strokeDistance_ = 0;
-        rubDirection_ = direction;
+    if (std::abs(x - lastRubX_) >= 1.5) {
+        lastRubX_ = x;
+        lastRubTime_ = now;
     }
-    strokeDistance_ += std::abs(delta);
-    return completedStroke_ && strokeDistance_ >= minimumStroke;
+
+    constexpr double minimumStroke = 9;
+    if (!rubDirection_) {
+        if (x - rubX_ >= minimumStroke) rubDirection_ = 1;
+        else if (rubX_ - x >= minimumStroke) rubDirection_ = -1;
+        else return false;
+        rubX_ = x;
+    }
+
+    // Use the farthest point reached so that small corrections do not reset a stroke.
+    if ((x - rubX_) * rubDirection_ > 0) rubX_ = x;
+    return (rubX_ - x) * rubDirection_ >= minimumStroke;
 }
 
 bool PetStrokes::Up(double x, double y, std::uint64_t now) {

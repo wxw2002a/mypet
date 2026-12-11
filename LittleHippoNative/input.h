@@ -15,10 +15,9 @@ private:
 
     bool inBelly_ = false;
     double rubX_ = 0;
+    double lastRubX_ = 0;
     std::uint64_t lastRubTime_ = 0;
     int rubDirection_ = 0;
-    double strokeDistance_ = 0;
-    bool completedStroke_ = false;
 
     bool rising_ = false;
     double startX_ = 0;

@@ -48,6 +48,10 @@ public:
 
     SIZE Size() const { return size_; }
 
+    void TrimCache() {
+        for (auto& cached : cache_) cached = {};
+    }
+
     bool Present(HWND window, int resource, POINT* destination = nullptr) {
         const auto* frame = GetFrame(resource);
         if (!frame) return false;
@@ -91,7 +95,7 @@ private:
         bitmap_ = bitmap;
         dibPixels_ = pixels;
         size_ = requested;
-        for (auto& cached : cache_) cached = {};
+        TrimCache();
         if (window) {
             frame.resource = resource;
             frame.lastUsed = ++access_;

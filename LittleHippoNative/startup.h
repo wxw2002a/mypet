@@ -21,9 +21,8 @@ public:
     LSTATUS ReadEnabled(bool& enabled) const {
         enabled = false;
         Command stored{};
-        DWORD storedSize = sizeof(stored);
-        const auto read = RegGetValueW(HKEY_CURRENT_USER, subkey_.c_str(), ValueName,
-            RRF_RT_REG_SZ | RRF_NOEXPAND, nullptr, stored.data(), &storedSize);
+        DWORD storedSize = 0;
+        const auto read = ReadCommand(stored, storedSize);
         if (Missing(read)) return ERROR_SUCCESS;
         if (read != ERROR_SUCCESS) return read;
 
@@ -35,6 +34,29 @@ public:
         enabled = storedSize == expectedSize &&
             CompareStringOrdinal(stored.data(), -1, expected.data(), -1, TRUE) == CSTR_EQUAL;
         return ERROR_SUCCESS;
+    }
+
+    void AdoptExistingRegistration() const {
+        Command stored{};
+        DWORD storedSize = 0;
+        if (ReadCommand(stored, storedSize) != ERROR_SUCCESS ||
+            storedSize < sizeof(wchar_t) || storedSize % sizeof(wchar_t) != 0) return;
+
+        // Earlier portable builds wrote a quoted executable path with no arguments.
+        const std::wstring_view registered(stored.data(), storedSize / sizeof(wchar_t) - 1);
+        constexpr std::wstring_view suffix = L"\\LittleHippoV2.exe\"";
+        if (registered.size() <= suffix.size() || registered.front() != L'"' ||
+            registered.find(L'\0') != std::wstring_view::npos ||
+            registered.find(L'"', 1) != registered.size() - 1 ||
+            CompareStringOrdinal(registered.data() + registered.size() - suffix.size(), -1,
+                suffix.data(), -1, TRUE) != CSTR_EQUAL) return;
+
+        Command expected{};
+        DWORD expectedSize = 0;
+        if (CurrentCommand(expected, expectedSize) == ERROR_SUCCESS &&
+            CompareStringOrdinal(stored.data(), -1, expected.data(), -1, TRUE) != CSTR_EQUAL) {
+            SetEnabled(true);
+        }
     }
 
     LSTATUS SetEnabled(bool enabled) const {
@@ -74,6 +96,12 @@ private:
 
     static bool Missing(LSTATUS status) {
         return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+    }
+
+    LSTATUS ReadCommand(Command& command, DWORD& size) const {
+        size = sizeof(command);
+        return RegGetValueW(HKEY_CURRENT_USER, subkey_.c_str(), ValueName,
+            RRF_RT_REG_SZ | RRF_NOEXPAND, nullptr, command.data(), &size);
     }
 
     static LSTATUS CurrentCommand(Command& command, DWORD& size) {

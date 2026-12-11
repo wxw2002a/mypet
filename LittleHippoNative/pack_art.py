@@ -73,15 +73,15 @@ def main() -> None:
     frame_dir.mkdir(parents=True, exist_ok=True)
     write_icon(frames[100], output / "LittleHippoV2.ico")
     copyfile(SOURCE / "app.manifest", output / "LittleHippoV2.manifest")
-    copyfile(SOURCE / "pet_size_dialog.rc", output / "pet_size_dialog.rc")
-    copyfile(SOURCE / "pet_size_dialog.h", output / "pet_size_dialog.h")
+    copyfile(SOURCE / "settings_dialog.rc", output / "settings_dialog.rc")
+    copyfile(SOURCE / "settings_dialog.h", output / "settings_dialog.h")
 
-    script = ['#include "pet_size_dialog.rc"', '1 ICON "LittleHippoV2.ico"', '1 24 "LittleHippoV2.manifest"']
+    script = ['#include "settings_dialog.rc"', '1 ICON "LittleHippoV2.ico"', '1 24 "LittleHippoV2.manifest"']
     for resource_id, cell in frames.items():
         cell.save(frame_dir / f"{resource_id}.png")
         script.append(f'{resource_id} RCDATA "frames/{resource_id}.png"')
     (output / "pet.rc").write_text("\n".join(script) + "\n", encoding="ascii")
-    print(f"Packed {len(frames)} transparent PNG frames, the icon, the manifest, and the size dialog.")
+    print(f"Packed {len(frames)} transparent PNG frames, the icon, the manifest, and the settings dialog.")
 
 
 if __name__ == "__main__":

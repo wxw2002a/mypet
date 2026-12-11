@@ -1,0 +1,57 @@
+#include <windows.h>
+#include "settings_dialog.h"
+
+IDD_SETTINGS DIALOGEX 0, 0, 244, 226
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOOLWINDOW
+CAPTION "Little Hippo Settings"
+FONT 9, "Segoe UI", 400, 0, 1
+BEGIN
+    CONTROL "", IDC_SETTINGS_ICON, "Static", SS_ICON | SS_CENTERIMAGE | SS_REALSIZECONTROL, 14, 8, 34, 25
+    LTEXT "Little Hippo", IDC_SETTINGS_TITLE, 54, 13, 174, 21
+
+    GROUPBOX "Size", -1, 12, 39, 220, 46
+    PUSHBUTTON L"\x2212", IDC_SIZE_DECREASE, 25, 54, 28, 19
+    CTEXT "100%", IDC_SIZE_PERCENT, 54, 58, 52, 12
+    PUSHBUTTON "+", IDC_SIZE_INCREASE, 107, 54, 28, 19
+    PUSHBUTTON "Reset to 100%", IDC_SIZE_RESET, 148, 54, 71, 19
+
+    GROUPBOX "Behavior", -1, 12, 94, 220, 54
+    AUTOCHECKBOX "&Keep on top", IDC_KEEP_ON_TOP, 25, 109, 95, 12
+    AUTOCHECKBOX "&Mouse gestures", IDC_MOUSE_GESTURES, 127, 109, 94, 12
+    AUTOCHECKBOX "&Pause idle motion", IDC_PAUSE_IDLE, 25, 127, 95, 12
+    AUTOCHECKBOX "Start at &login", IDC_START_AT_LOGIN, 127, 127, 94, 12
+
+    GROUPBOX "Desktop", -1, 12, 157, 220, 44
+    PUSHBUTTON "Reset &Position", IDC_RESET_POSITION, 25, 173, 91, 18
+    PUSHBUTTON "&Hide Pet", IDC_VISIBILITY, 127, 173, 92, 18
+
+    DEFPUSHBUTTON "Close", IDCANCEL, 169, 207, 63, 15
+END
+
+1 VERSIONINFO
+FILEVERSION 2, 2, 0, 0
+PRODUCTVERSION 2, 2, 0, 0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Little Hippo\0"
+            VALUE "FileVersion", "2.2.0.0\0"
+            VALUE "InternalName", "LittleHippoV2\0"
+            VALUE "OriginalFilename", "LittleHippoV2.exe\0"
+            VALUE "ProductName", "Little Hippo\0"
+            VALUE "ProductVersion", "2.2.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -26,8 +26,8 @@ struct NSRect { NSPoint origin; NSSize size; };
 inline constexpr NSUInteger NSWindowStyleMaskBorderless = 0;
 inline constexpr NSUInteger NSWindowStyleMaskTitled = 1 << 0;
 inline constexpr NSUInteger NSWindowStyleMaskClosable = 1 << 1;
-inline constexpr NSUInteger NSWindowStyleMaskUtilityWindow = 1 << 4;
 inline constexpr NSUInteger NSBackingStoreBuffered = 2;
+inline constexpr NSInteger NSNormalWindowLevel = 0;
 inline constexpr NSInteger NSFloatingWindowLevel = 3;
 inline constexpr NSUInteger NSWindowCollectionBehaviorCanJoinAllSpaces = 1;
 inline constexpr NSUInteger NSWindowCollectionBehaviorFullScreenAuxiliary = 1 << 8;
@@ -61,6 +61,8 @@ extern "C" Class NSClassFromString(NSString* name);
 
 @interface NSArray<__covariant ObjectType> : NSObject
 - (ObjectType)firstObject;
+- (NSUInteger)count;
+- (ObjectType)objectAtIndex:(NSUInteger)index;
 @end
 
 @interface NSError : NSObject
@@ -80,8 +82,14 @@ extern "C" Class NSClassFromString(NSString* name);
 
 @interface NSUserDefaults : NSObject
 + (instancetype)standardUserDefaults;
+- (id)objectForKey:(NSString*)key;
+- (BOOL)boolForKey:(NSString*)key;
 - (NSInteger)integerForKey:(NSString*)key;
+- (double)doubleForKey:(NSString*)key;
+- (void)setBool:(BOOL)value forKey:(NSString*)key;
 - (void)setInteger:(NSInteger)value forKey:(NSString*)key;
+- (void)setDouble:(double)value forKey:(NSString*)key;
+- (void)removeObjectForKey:(NSString*)key;
 @end
 
 @interface NSTimer : NSObject
@@ -139,6 +147,7 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (void)setFrame:(NSRect)frame;
 - (void)setFrameSize:(NSSize)size;
 - (void)setNeedsDisplay:(BOOL)flag;
+- (void)setToolTip:(NSString*)tip;
 - (void)keyDown:(NSEvent*)event;
 @end
 
@@ -151,33 +160,41 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (void)setLevel:(NSInteger)level;
 - (void)setCollectionBehavior:(NSUInteger)behavior;
 - (void)setReleasedWhenClosed:(BOOL)released;
-- (void)setHidesOnDeactivate:(BOOL)hides;
 - (void)setContentView:(NSView*)view;
 - (void)setAcceptsMouseMovedEvents:(BOOL)accepts;
 - (void)setTitle:(NSString*)title;
 - (BOOL)makeFirstResponder:(NSView*)view;
 - (void)makeKeyAndOrderFront:(id)sender;
+- (void)orderFront:(id)sender;
 - (void)orderFrontRegardless;
+- (void)orderOut:(id)sender;
+- (BOOL)isVisible;
+- (void)center;
 - (NSRect)frame;
-- (NSScreen*)screen;
+- (NSPoint)convertPointToScreen:(NSPoint)point;
 - (void)setFrame:(NSRect)frame display:(BOOL)flag;
 - (void)setFrameOrigin:(NSPoint)point;
 @end
 
-@interface NSPanel : NSWindow
-- (void)setFloatingPanel:(BOOL)floating;
-@end
-
 @interface NSButton : NSView
 + (instancetype)buttonWithTitle:(NSString*)title target:(id)target action:(SEL)action;
++ (instancetype)checkboxWithTitle:(NSString*)title target:(id)target action:(SEL)action;
 - (void)setEnabled:(BOOL)enabled;
 - (void)setAccessibilityLabel:(NSString*)label;
+- (void)setTitle:(NSString*)title;
+- (NSInteger)state;
+- (void)setState:(NSInteger)state;
+@end
+
+@interface NSFont : NSObject
++ (instancetype)boldSystemFontOfSize:(CGFloat)size;
 @end
 
 @interface NSTextField : NSView
 + (instancetype)labelWithString:(NSString*)string;
 - (void)setStringValue:(NSString*)string;
 - (void)setAlignment:(NSInteger)alignment;
+- (void)setFont:(NSFont*)font;
 @end
 
 @interface NSImage : NSObject
@@ -189,18 +206,22 @@ extern "C" NSString* const NSRunLoopCommonModes;
     fraction:(CGFloat)fraction respectFlipped:(BOOL)flipped hints:(id)hints;
 @end
 
+@interface NSImageView : NSView
+- (void)setImage:(NSImage*)image;
+@end
+
 @interface NSMenuItem : NSObject
 + (instancetype)separatorItem;
 - (instancetype)initWithTitle:(NSString*)title action:(SEL)action keyEquivalent:(NSString*)key;
 - (void)setTarget:(id)target;
-- (void)setState:(NSInteger)state;
+- (void)setTitle:(NSString*)title;
 @end
 
 @interface NSMenu : NSObject
 + (void)popUpContextMenu:(NSMenu*)menu withEvent:(NSEvent*)event forView:(NSView*)view;
 - (instancetype)initWithTitle:(NSString*)title;
 - (void)addItem:(NSMenuItem*)item;
-- (void)setDelegate:(id)delegate;
+- (void)setSubmenu:(NSMenu*)submenu forItem:(NSMenuItem*)item;
 @end
 
 @interface NSStatusBarButton : NSObject

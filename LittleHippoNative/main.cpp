@@ -6,12 +6,14 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <string>
 
 #include "animations.h"
+#include "desktop_preferences.h"
 #include "input.h"
-#include "pet_size_dialog.h"
 #include "renderer.h"
+#include "settings_dialog.h"
 #include "startup.h"
 
 namespace {
@@ -21,13 +23,45 @@ namespace {
     constexpr UINT_PTR ClickTimer = 2;
     constexpr UINT_PTR DragPauseTimer = 3;
     constexpr UINT TrayMessage = WM_APP + 1;
+    constexpr UINT ActivateMessage = WM_APP + 2;
+    constexpr UINT SettingsDpiMessage = WM_APP + 3;
     constexpr UINT TrayId = 1;
     constexpr unsigned DragPause = 190;
 
     enum class Motion { Idle, Action, Drag, LyingDown, Sleeping, Waking };
     enum class Click { Single, Double, Wave, Showcase, Wake };
     enum Command { MenuGreeting = 101, MenuJump, MenuStretch, MenuRub, MenuSleep,
-                   MenuShowcase, MenuControls, MenuStartup, MenuExit, MenuSize };
+                   MenuShowcase, MenuControls, MenuStartup, MenuExit, MenuSettings, MenuVisibility, MenuResetPosition,
+                   MenuWave, MenuRoll, MenuClasp, MenuWork, MenuReview, MenuLookAround, MenuWalkLeft, MenuWalkRight };
+
+    constexpr auto Roll = std::array{Clip{Moves::roll}};
+    constexpr auto Clasp = std::array{Clip{Moves::clasp}};
+    constexpr auto Work = std::array{Clip{Moves::work}};
+    constexpr auto Review = std::array{Clip{Moves::check}};
+    constexpr auto LookAround = std::array{Clip{Moves::lookA}, Clip{Moves::lookB}};
+
+    struct MoveItem {
+        UINT command;
+        PCWSTR text;
+        Playlist playlist;
+    };
+
+    constexpr MoveItem MoveItems[] = {
+        {MenuGreeting, L"Greet and Roll  (Click or Enter)", Moves::Greet},
+        {MenuWave, L"Wave  (Shift + click)", Moves::Wave},
+        {MenuRoll, L"Roll", Roll},
+        {MenuJump, L"Jump  (Double-click or Space)", Moves::Jump},
+        {MenuRub, L"Rub Belly  (Brush left and right)", Moves::Rub},
+        {MenuStretch, L"Stretch  (Swipe up)", Moves::Stretch},
+        {MenuSleep, L"Sleep or Wake  (Right-click)", {}},
+        {},
+        {MenuClasp, L"Clasp Paws", Clasp},
+        {MenuWork, L"Focused Work", Work},
+        {MenuReview, L"Review", Review},
+        {MenuLookAround, L"Look Around", LookAround},
+        {MenuWalkLeft, L"Preview Walking Left  (Drag left)", Moves::Left},
+        {MenuWalkRight, L"Preview Walking Right  (Drag right)", Moves::Right},
+    };
 
     POINT Position(LPARAM parameter) { return {GET_X_LPARAM(parameter), GET_Y_LPARAM(parameter)}; }
 
@@ -37,6 +71,12 @@ namespace {
         if (!GetMonitorInfoW(monitor, &info)) return false;
         workArea = info.rcWork;
         return true;
+    }
+
+    POINT DefaultOrigin(SIZE size, const RECT& workArea, UINT dpi) {
+        const auto margin = MulDiv(24, dpi, 96);
+        return PetSize::ClampOrigin({workArea.right - size.cx - margin, workArea.bottom - size.cy - margin},
+            size, workArea);
     }
 
     class PetWindow {
@@ -59,40 +99,61 @@ namespace {
             taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
             if (!RegisterClassExW(&windowClass)) return false;
 
-            RECT workArea{};
-            if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) return false;
-            dpi_ = GetDpiForSystem();
             sizePercent_ = PetSize::ReadPreference();
-            const auto size = PetSize::Fit(dpi_, sizePercent_, workArea);
-            if (!renderer_.Initialize(size)) return false;
+            keepOnTop_ = DesktopPreferences::ReadFlag(DesktopPreferences::KeepOnTop, true);
+            mouseGestures_ = DesktopPreferences::ReadFlag(DesktopPreferences::MouseGestures, true);
+            pauseIdleMotion_ = DesktopPreferences::ReadFlag(DesktopPreferences::PauseIdle, false);
 
-            const auto margin = MulDiv(24, dpi_, 96);
-            auto origin = PetSize::ClampOrigin({workArea.right - size.cx - margin, workArea.bottom - size.cy - margin},
-                size, workArea);
-            const RECT suggested{origin.x, origin.y, origin.x + size.cx, origin.y + size.cy};
-            RECT oldBounds{}, overlap{};
-            if (const auto oldPet = FindWindowW(nullptr, L"Little Hippo");
-                oldPet && IsWindowVisible(oldPet) && GetWindowRect(oldPet, &oldBounds) &&
-                IntersectRect(&overlap, &suggested, &oldBounds)) {
-                origin = PetSize::ClampOrigin({oldBounds.left - size.cx - margin, origin.y}, size, workArea);
+            POINT savedPosition{};
+            const bool restorePosition = DesktopPreferences::ReadPosition(savedPosition);
+            auto monitorPoint = restorePosition ? savedPosition : POINT{};
+            if (restorePosition && monitorPoint.y > std::numeric_limits<LONG>::min()) --monitorPoint.y;
+            const auto monitor = MonitorFromPoint(monitorPoint, MONITOR_DEFAULTTONEAREST);
+            RECT workArea{};
+            if (!MonitorWorkArea(monitor, workArea) || IsRectEmpty(&workArea)) return false;
+
+            const auto initial = PetSize::ClampOrigin(restorePosition ? savedPosition : POINT{workArea.right, workArea.bottom},
+                {1, 1}, workArea);
+            const DWORD extendedStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (keepOnTop_ ? WS_EX_TOPMOST : 0);
+            if (!CreateWindowExW(extendedStyle, WindowClass, WindowTitle, WS_POPUP, initial.x, initial.y, 1, 1,
+                    nullptr, nullptr, instance_, this)) return false;
+
+            dpi_ = GetDpiForWindow(window_);
+            const auto size = PetSize::Fit(dpi_, sizePercent_, workArea);
+            if (!renderer_.Initialize(size)) {
+                DestroyWindow(window_);
+                return false;
             }
 
-            const auto created = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                WindowClass, WindowTitle, WS_POPUP, origin.x, origin.y, size.cx, size.cy, nullptr, nullptr,
-                instance_, this);
-            if (!created) return false;
-            if (!renderer_.Present(window_, Moves::idle[0].resource)) {
+            auto origin = DefaultOrigin(size, workArea, dpi_);
+            if (restorePosition) {
+                const auto x = std::clamp(savedPosition.x, workArea.left, workArea.right - 1);
+                const auto y = std::clamp(savedPosition.y, workArea.top, workArea.bottom);
+                const RECT anchor{x, y, x, y};
+                origin = PetSize::BottomCentered(anchor, size, workArea);
+            } else {
+                const RECT suggested{origin.x, origin.y, origin.x + size.cx, origin.y + size.cy};
+                RECT oldBounds{}, overlap{};
+                if (const auto oldPet = FindWindowW(nullptr, L"Little Hippo");
+                    oldPet && IsWindowVisible(oldPet) && GetWindowRect(oldPet, &oldBounds) &&
+                    IntersectRect(&overlap, &suggested, &oldBounds)) {
+                    const auto margin = MulDiv(24, dpi_, 96);
+                    origin.x = std::max(workArea.left + margin, oldBounds.left - size.cx - margin);
+                    origin = PetSize::ClampOrigin(origin, size, workArea);
+                }
+            }
+            if (!renderer_.Present(window_, Moves::idle[0].resource, &origin)) {
                 DestroyWindow(window_);
                 return false;
             }
             ShowWindow(window_, SW_SHOWNOACTIVATE);
-            Play(Moves::Idle, Motion::Idle);
+            Idle();
             AddTrayIcon();
             return true;
         }
 
         bool ProcessDialogMessage(MSG& message) const {
-            return sizeDialog_ && IsDialogMessageW(sizeDialog_, &message);
+            return settingsDialog_ && IsDialogMessageW(settingsDialog_, &message);
         }
 
     private:
@@ -156,14 +217,28 @@ namespace {
             case TrayMessage:
                 OnTrayEvent(lParam);
                 return 0;
+            case ActivateMessage:
+                SetPetVisible(true);
+                SetForegroundWindow(window_);
+                return 0;
             case WM_KEYDOWN:
                 if ((lParam & (1u << 30)) == 0 && OnKey(wParam)) return 0;
                 break;
             case WM_DPICHANGED:
                 ChangeDpi(HIWORD(wParam), *reinterpret_cast<RECT*>(lParam));
                 return 0;
+            case WM_DISPLAYCHANGE:
+                ConstrainPosition();
+                ConstrainSettings();
+                break;
+            case WM_SETTINGCHANGE:
+                if (wParam == SPI_SETWORKAREA) {
+                    ConstrainPosition();
+                    ConstrainSettings();
+                }
+                break;
             case WM_DESTROY:
-                if (sizeDialog_) DestroyWindow(sizeDialog_);
+                if (settingsDialog_) DestroyWindow(settingsDialog_);
                 RemoveTrayIcon();
                 KillTimer(window_, AnimationTimer);
                 KillTimer(window_, ClickTimer);
@@ -187,12 +262,22 @@ namespace {
             DrawPose();
         }
 
-        void Idle() { Play(Moves::Idle, Motion::Idle); }
+        void Idle() {
+            Play(Moves::Idle, Motion::Idle);
+            if (pauseIdleMotion_) renderer_.TrimCache();
+        }
+
+        bool ShouldAnimate() const {
+            return petVisible_ && (motion_ != Motion::Idle || !pauseIdleMotion_) &&
+                (motion_ != Motion::Drag || playlist_.data() != Moves::Idle.data());
+        }
 
         void DrawPose() {
+            if (!petVisible_) return;
             const auto frame = playlist_[clip_][frame_];
             renderer_.Present(window_, frame.resource);
-            SetTimer(window_, AnimationTimer, frame.milliseconds, nullptr);
+            if (ShouldAnimate()) SetTimer(window_, AnimationTimer, frame.milliseconds, nullptr);
+            else KillTimer(window_, AnimationTimer);
         }
 
         void Advance() {
@@ -236,7 +321,7 @@ namespace {
         }
 
         void StartPress(POINT local, WPARAM keys, bool doubleClick) {
-            if (held_) return;
+            if (!petVisible_ || held_) return;
             if (keys & MK_CONTROL) click_ = Click::Showcase;
             else if (keys & MK_SHIFT) click_ = Click::Wave;
             else if (IsAsleep()) click_ = Click::Wake;
@@ -264,7 +349,7 @@ namespace {
             KillTimer(window_, DragPauseTimer);
 
             if (wasDrag) {
-                Idle();
+                FinishDrag();
                 return;
             }
             if (click == Click::Double) {
@@ -293,6 +378,7 @@ namespace {
                 MoveDraggedWindow(local);
                 return;
             }
+            if (!mouseGestures_ || !petVisible_) return;
             if (!trackingLeave_) {
                 TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window_, 0};
                 trackingLeave_ = TrackMouseEvent(&tracking);
@@ -344,11 +430,12 @@ namespace {
             const bool wasDrag = dragging_;
             held_ = dragging_ = false;
             KillTimer(window_, DragPauseTimer);
-            if (wasDrag) Idle();
+            if (wasDrag) FinishDrag();
         }
 
         void OnTimer(WPARAM timer) {
-            if (timer == AnimationTimer) Advance();
+            if (!petVisible_) return;
+            if (timer == AnimationTimer && ShouldAnimate()) Advance();
             else if (timer == ClickTimer && pendingClick_) ScheduleClick();
             else if (timer == DragPauseTimer) {
                 KillTimer(window_, DragPauseTimer);
@@ -366,9 +453,109 @@ namespace {
         }
 
         void ChangeDpi(UINT dpi, const RECT& suggested) {
+            if (!renderer_.Size().cx) return;
             RECT workArea{};
             if (MonitorWorkArea(MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST), workArea) &&
                 Refit(dpi, sizePercent_, suggested, workArea)) dpi_ = dpi;
+        }
+
+        bool ConstrainPosition() {
+            RECT bounds{}, workArea{};
+            const auto dpi = GetDpiForWindow(window_);
+            if (!renderer_.Size().cx || !GetWindowRect(window_, &bounds) ||
+                !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea) ||
+                !Refit(dpi, sizePercent_, bounds, workArea)) return false;
+            dpi_ = dpi;
+            return true;
+        }
+
+        bool SavePosition() const {
+            RECT bounds{};
+            if (!GetWindowRect(window_, &bounds)) return false;
+            return DesktopPreferences::SavePosition({bounds.left + (bounds.right - bounds.left) / 2, bounds.bottom});
+        }
+
+        void FinishDrag() {
+            if (ConstrainPosition()) SavePosition();
+            Idle();
+        }
+
+        void ResetPosition() {
+            RECT workArea{};
+            if (!MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea) || IsRectEmpty(&workArea)) {
+                Notice(L"Little Hippo could not reset its position.");
+                return;
+            }
+            const auto dpi = GetDpiForWindow(window_);
+            const auto size = PetSize::Fit(dpi, sizePercent_, workArea);
+            if (size.cx <= 0 || size.cy <= 0 || !renderer_.ResizeAndPresent(window_, playlist_[clip_][frame_].resource,
+                    size, DefaultOrigin(size, workArea, dpi))) {
+                Notice(L"Little Hippo could not reset its position.");
+                return;
+            }
+            dpi_ = dpi;
+            strokes_.Reset();
+            if (!SavePosition()) Notice(L"Windows could not save the new position.");
+            SetPetVisible(true);
+        }
+
+        void SetPetVisible(bool visible) {
+            if (petVisible_ == visible) return;
+            petVisible_ = visible;
+            if (visible) {
+                ConstrainPosition();
+                ShowWindow(window_, SW_SHOWNOACTIVATE);
+                DrawPose();
+                if (!ShouldAnimate()) renderer_.TrimCache();
+            } else {
+                ShowWindow(window_, SW_HIDE);
+                CancelClick();
+                KillTimer(window_, AnimationTimer);
+                KillTimer(window_, DragPauseTimer);
+                strokes_.Reset();
+                const bool wasDrag = dragging_;
+                held_ = dragging_ = false;
+                if (GetCapture() == window_) ReleaseCapture();
+                if (wasDrag) FinishDrag();
+                renderer_.TrimCache();
+            }
+            RefreshSettings();
+        }
+
+        void Notice(PCWSTR text) const {
+            MessageBoxW(settingsDialog_ ? settingsDialog_ : window_, text, WindowTitle, MB_OK | MB_ICONWARNING);
+        }
+
+        void SetKeepOnTop(bool enabled) {
+            if (!SetWindowPos(window_, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
+                Notice(L"Little Hippo could not change the window stacking setting.");
+                return;
+            }
+            keepOnTop_ = enabled;
+            if (!DesktopPreferences::SaveFlag(DesktopPreferences::KeepOnTop, enabled)) SaveSettingsNotice();
+        }
+
+        void SetMouseGestures(bool enabled) {
+            mouseGestures_ = enabled;
+            strokes_.Reset();
+            if (!DesktopPreferences::SaveFlag(DesktopPreferences::MouseGestures, enabled)) SaveSettingsNotice();
+        }
+
+        void SetPauseIdleMotion(bool enabled) {
+            pauseIdleMotion_ = enabled;
+            if (motion_ == Motion::Idle) Idle();
+            if (!DesktopPreferences::SaveFlag(DesktopPreferences::PauseIdle, enabled)) SaveSettingsNotice();
+        }
+
+        void ToggleStartup() {
+            bool enabled = false;
+            if (startup_.Toggle(enabled) != ERROR_SUCCESS) Notice(L"Windows could not change the startup setting.");
+            RefreshSettings();
+        }
+
+        void SaveSettingsNotice() const {
+            Notice(L"The setting changed for this session. Windows could not save the preference.");
         }
 
         void SetPetSize(DWORD percent) {
@@ -377,23 +564,21 @@ namespace {
                 if (!GetWindowRect(window_, &bounds) ||
                     !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea) ||
                     !Refit(dpi_, percent, bounds, workArea)) {
-                    MessageBoxW(sizeDialog_, L"Little Hippo could not change size.", WindowTitle, MB_OK | MB_ICONWARNING);
+                    Notice(L"Little Hippo could not change size.");
                     return;
                 }
                 sizePercent_ = percent;
             }
-            if (PetSize::SavePreference(percent) != ERROR_SUCCESS) {
-                MessageBoxW(sizeDialog_, L"The size changed for this session. Windows could not save the preference.",
-                    WindowTitle, MB_OK | MB_ICONWARNING);
-            }
+            if (PetSize::SavePreference(percent) != ERROR_SUCCESS) SaveSettingsNotice();
         }
 
-        static INT_PTR CALLBACK SizeDialogProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+        static INT_PTR CALLBACK SettingsDialogProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
             if (message == WM_INITDIALOG) {
                 const auto self = reinterpret_cast<PetWindow*>(lParam);
                 SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(self));
-                self->sizeDialog_ = dialog;
-                self->RefreshSizeDialog();
+                self->settingsDialog_ = dialog;
+                self->DecorateSettings();
+                self->RefreshSettings();
                 return TRUE;
             }
 
@@ -401,24 +586,45 @@ namespace {
             if (!self) return FALSE;
             switch (message) {
             case WM_COMMAND:
-                switch (LOWORD(wParam)) {
-                case IDC_SIZE_DECREASE:
-                case IDC_SIZE_INCREASE:
-                    if (HIWORD(wParam) == BN_CLICKED) self->StepSize(LOWORD(wParam) == IDC_SIZE_INCREASE);
-                    return TRUE;
-                case IDCANCEL:
+                if (LOWORD(wParam) == IDCANCEL) {
                     DestroyWindow(dialog);
                     return TRUE;
                 }
+                return HIWORD(wParam) == BN_CLICKED && self->OnSettingsCommand(LOWORD(wParam));
+            case WM_DPICHANGED:
+                PostMessageW(dialog, SettingsDpiMessage, 0, 0);
                 break;
+            case SettingsDpiMessage:
+                self->DecorateSettings();
+                self->ConstrainSettings();
+                return TRUE;
             case WM_CLOSE:
                 DestroyWindow(dialog);
                 return TRUE;
             case WM_NCDESTROY:
-                self->sizeDialog_ = nullptr;
+                if (self->settingsHeading_) DeleteObject(self->settingsHeading_);
+                self->settingsHeading_ = nullptr;
+                self->settingsDialog_ = nullptr;
                 break;
             }
             return FALSE;
+        }
+
+        bool OnSettingsCommand(WORD command) {
+            switch (command) {
+            case IDC_SIZE_DECREASE: StepSize(false); break;
+            case IDC_SIZE_INCREASE: StepSize(true); break;
+            case IDC_SIZE_RESET: SetPetSize(PetSize::Default); break;
+            case IDC_KEEP_ON_TOP: SetKeepOnTop(!keepOnTop_); break;
+            case IDC_MOUSE_GESTURES: SetMouseGestures(!mouseGestures_); break;
+            case IDC_PAUSE_IDLE: SetPauseIdleMotion(!pauseIdleMotion_); break;
+            case IDC_START_AT_LOGIN: ToggleStartup(); return true;
+            case IDC_RESET_POSITION: ResetPosition(); break;
+            case IDC_VISIBILITY: SetPetVisible(!petVisible_); return true;
+            default: return false;
+            }
+            RefreshSettings();
+            return true;
         }
 
         void StepSize(bool increase) {
@@ -431,29 +637,51 @@ namespace {
                 --preset;
             }
             SetPetSize(*preset);
-            RefreshSizeDialog();
         }
 
-        void RefreshSizeDialog() const {
+        void DecorateSettings() {
+            const auto dpi = GetDpiForWindow(settingsDialog_);
+            const auto iconSize = MulDiv(44, dpi, 96);
+            if (const auto icon = LoadImageW(instance_, MAKEINTRESOURCEW(1), IMAGE_ICON, iconSize, iconSize, LR_SHARED)) {
+                SendDlgItemMessageW(settingsDialog_, IDC_SETTINGS_ICON, STM_SETICON, reinterpret_cast<WPARAM>(icon), 0);
+            }
+            LOGFONTW font{};
+            font.lfHeight = -MulDiv(16, dpi, 72);
+            font.lfWeight = FW_SEMIBOLD;
+            wcscpy_s(font.lfFaceName, L"Segoe UI");
+            if (const auto heading = CreateFontIndirectW(&font)) {
+                SendDlgItemMessageW(settingsDialog_, IDC_SETTINGS_TITLE, WM_SETFONT, reinterpret_cast<WPARAM>(heading), TRUE);
+                if (settingsHeading_) DeleteObject(settingsHeading_);
+                settingsHeading_ = heading;
+            }
+        }
+
+        void RefreshSettings() const {
+            if (!settingsDialog_) return;
             const auto label = std::to_wstring(sizePercent_) + L'%';
-            SetDlgItemTextW(sizeDialog_, IDC_SIZE_PERCENT, label.c_str());
-            const auto decrease = GetDlgItem(sizeDialog_, IDC_SIZE_DECREASE);
-            const auto increase = GetDlgItem(sizeDialog_, IDC_SIZE_INCREASE);
+            SetDlgItemTextW(settingsDialog_, IDC_SIZE_PERCENT, label.c_str());
+            SetDlgItemTextW(settingsDialog_, IDC_VISIBILITY, petVisible_ ? L"&Hide Pet" : L"&Show Pet");
+            CheckDlgButton(settingsDialog_, IDC_KEEP_ON_TOP, keepOnTop_ ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(settingsDialog_, IDC_MOUSE_GESTURES, mouseGestures_ ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(settingsDialog_, IDC_PAUSE_IDLE, pauseIdleMotion_ ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(settingsDialog_, IDC_START_AT_LOGIN, startup_.Enabled() ? BST_CHECKED : BST_UNCHECKED);
+            const auto decrease = GetDlgItem(settingsDialog_, IDC_SIZE_DECREASE);
+            const auto increase = GetDlgItem(settingsDialog_, IDC_SIZE_INCREASE);
             const bool canDecrease = sizePercent_ > PetSize::Presets.front();
             const bool canIncrease = sizePercent_ < PetSize::Presets.back();
             const auto focused = GetFocus();
             if (!canDecrease && focused == decrease) {
-                SendMessageW(sizeDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(increase), TRUE);
+                SendMessageW(settingsDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(increase), TRUE);
             } else if (!canIncrease && focused == increase) {
-                SendMessageW(sizeDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(decrease), TRUE);
+                SendMessageW(settingsDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(decrease), TRUE);
             }
             EnableWindow(decrease, canDecrease);
             EnableWindow(increase, canIncrease);
         }
 
-        void PlaceSizeDialog() const {
+        void PlaceSettings() const {
             RECT pet{}, dialog{}, workArea{};
-            if (!GetWindowRect(window_, &pet) || !GetWindowRect(sizeDialog_, &dialog) ||
+            if (!GetWindowRect(window_, &pet) || !GetWindowRect(settingsDialog_, &dialog) ||
                 !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea)) return;
 
             // Keep the controls clear of the pet at every preset without moving them between clicks.
@@ -470,23 +698,38 @@ namespace {
                 origin.y = preview.y - height - gap;
                 if (origin.y < workArea.top) origin.y = preview.y + largest.cy + gap;
             }
-            origin.x = std::clamp(origin.x, workArea.left, std::max(workArea.left, workArea.right - width));
-            origin.y = std::clamp(origin.y, workArea.top, std::max(workArea.top, workArea.bottom - height));
-            SetWindowPos(sizeDialog_, nullptr, origin.x, origin.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            MoveSettingsTo(origin, dialog, workArea);
         }
 
-        void ShowSizeDialog() {
-            if (!sizeDialog_) {
-                if (!CreateDialogParamW(instance_, MAKEINTRESOURCEW(IDD_PET_SIZE), window_, SizeDialogProcedure,
+        void ConstrainSettings() const {
+            RECT dialog{}, workArea{};
+            if (settingsDialog_ && GetWindowRect(settingsDialog_, &dialog) &&
+                MonitorWorkArea(MonitorFromWindow(settingsDialog_, MONITOR_DEFAULTTONEAREST), workArea)) {
+                MoveSettingsTo({dialog.left, dialog.top}, dialog, workArea);
+            }
+        }
+
+        void MoveSettingsTo(POINT origin, const RECT& dialog, const RECT& workArea) const {
+            const auto width = dialog.right - dialog.left;
+            const auto height = dialog.bottom - dialog.top;
+            origin.x = std::clamp(origin.x, workArea.left, std::max(workArea.left, workArea.right - width));
+            origin.y = std::clamp(origin.y, workArea.top, std::max(workArea.top, workArea.bottom - height));
+            if (origin.x != dialog.left || origin.y != dialog.top) {
+                SetWindowPos(settingsDialog_, nullptr, origin.x, origin.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+
+        void ShowSettings() {
+            if (!settingsDialog_) {
+                if (!CreateDialogParamW(instance_, MAKEINTRESOURCEW(IDD_SETTINGS), window_, SettingsDialogProcedure,
                     reinterpret_cast<LPARAM>(this))) {
-                    MessageBoxW(window_, L"Little Hippo could not open the size settings.",
-                        WindowTitle, MB_OK | MB_ICONWARNING);
+                    Notice(L"Little Hippo could not open the settings window.");
                     return;
                 }
-                PlaceSizeDialog();
-            }
-            ShowWindow(sizeDialog_, SW_SHOW);
-            SetForegroundWindow(sizeDialog_);
+                PlaceSettings();
+            } else ConstrainSettings();
+            ShowWindow(settingsDialog_, SW_SHOW);
+            SetForegroundWindow(settingsDialog_);
         }
 
         bool OnKey(WPARAM key) {
@@ -546,7 +789,7 @@ namespace {
             }
             ScreenToClient(window_, &anchor);
             ShowMenu(anchor);
-            if (IsWindow(window_) && (!sizeDialog_ || GetForegroundWindow() != sizeDialog_)) {
+            if (IsWindow(window_) && (!settingsDialog_ || GetForegroundWindow() != settingsDialog_)) {
                 auto icon = TrayData();
                 Shell_NotifyIconW(NIM_SETFOCUS, &icon);
             }
@@ -557,49 +800,51 @@ namespace {
             CancelClick();
             const auto menu = CreatePopupMenu();
             if (!menu) return;
-            AppendMenuW(menu, MF_STRING, MenuGreeting, L"Greet and Roll");
-            AppendMenuW(menu, MF_STRING, MenuJump, L"Jump");
-            AppendMenuW(menu, MF_STRING, MenuStretch, L"Stretch");
-            AppendMenuW(menu, MF_STRING, MenuRub, L"Rub Belly");
-            AppendMenuW(menu, MF_STRING, MenuSleep, IsAsleep() ? L"Wake Up" : L"Sleep");
-            AppendMenuW(menu, MF_STRING, MenuShowcase, L"Play All Moves");
+            AppendMenuW(menu, MF_STRING, MenuSettings, L"Settings\u2026");
+            AppendMenuW(menu, MF_STRING, MenuVisibility, petVisible_ ? L"Hide Pet" : L"Show Pet");
+            AppendMenuW(menu, MF_STRING, MenuResetPosition, L"Reset Position");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, MenuSize, L"Pet Size\u2026");
+            if (const auto moves = CreatePopupMenu()) {
+                for (const auto& item : MoveItems) {
+                    AppendMenuW(moves, item.text ? MF_STRING : MF_SEPARATOR, item.command, item.text);
+                }
+                if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(moves), L"Moves")) DestroyMenu(moves);
+            }
+            AppendMenuW(menu, MF_STRING, MenuShowcase, L"Play All Moves  (Ctrl + click)");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_STRING | (startup_.Enabled() ? MF_CHECKED : MF_UNCHECKED),
                 MenuStartup, L"Start with Windows");
             AppendMenuW(menu, MF_STRING, MenuControls, L"Controls");
             AppendMenuW(menu, MF_STRING, MenuExit, L"Exit");
 
             ClientToScreen(window_, &local);
-            SetForegroundWindow(window_);
+            const auto owner = settingsDialog_ && IsWindowVisible(settingsDialog_) ? settingsDialog_ : window_;
+            SetForegroundWindow(owner);
             const auto command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                local.x, local.y, window_, nullptr);
+                local.x, local.y, owner, nullptr);
             DestroyMenu(menu);
-            PostMessageW(window_, WM_NULL, 0, 0);
+            PostMessageW(owner, WM_NULL, 0, 0);
             if (command) Perform(command);
         }
 
         void Perform(UINT command) {
             CancelClick();
-            switch (command) {
-            case MenuGreeting: Play(Moves::Greet); break;
-            case MenuJump: Play(Moves::Jump); break;
-            case MenuStretch: Play(Moves::Stretch); break;
-            case MenuRub: Play(Moves::Rub); break;
-            case MenuSleep: ToggleSleep(); break;
-            case MenuShowcase: Play(Moves::Showcase); break;
-            case MenuSize: ShowSizeDialog(); break;
-            case MenuStartup: {
-                bool enabled = false;
-                if (startup_.Toggle(enabled) != ERROR_SUCCESS) {
-                    MessageBoxW(window_, L"Windows could not change the startup setting.",
-                        WindowTitle, MB_OK | MB_ICONWARNING);
-                }
-                break;
+            for (const auto& item : MoveItems) {
+                if (item.command != command || !item.text) continue;
+                SetPetVisible(true);
+                if (item.command == MenuSleep) ToggleSleep();
+                else Play(item.playlist);
+                return;
             }
+            switch (command) {
+            case MenuShowcase: SetPetVisible(true); Play(Moves::Showcase); break;
+            case MenuSettings: ShowSettings(); break;
+            case MenuVisibility: SetPetVisible(!petVisible_); break;
+            case MenuResetPosition: ResetPosition(); break;
+            case MenuStartup: ToggleStartup(); break;
             case MenuExit: DestroyWindow(window_); break;
             case MenuControls:
-                MessageBoxW(window_,
+                MessageBoxW(settingsDialog_ ? settingsDialog_ : window_,
                     L"Click  ·  Wave, then roll\n"
                     L"Double-click  ·  Jump\n"
                     L"Move up from the belly  ·  Stretch\n"
@@ -608,7 +853,8 @@ namespace {
                     L"Shift + click  ·  Wave\n"
                     L"Ctrl + click  ·  Play all moves\n"
                     L"Hold and drag  ·  Move the pet\n"
-                    L"Shift + right-click  ·  Menu\n"
+                    L"Shift + right-click or tray icon  ·  Menu\n"
+                    L"Settings  ·  Size, movement, display and startup\n"
                     L"Esc  ·  Exit", WindowTitle, MB_OK);
                 break;
             default: break;
@@ -617,13 +863,18 @@ namespace {
 
         HINSTANCE instance_;
         HWND window_ = nullptr;
-        HWND sizeDialog_ = nullptr;
+        HWND settingsDialog_ = nullptr;
+        HFONT settingsHeading_ = nullptr;
         SpriteRenderer renderer_;
         StartupPreference startup_;
         PetStrokes strokes_;
         HICON trayIcon_ = nullptr;
         UINT taskbarCreated_ = 0;
         bool trayVersion4_ = false;
+        bool keepOnTop_ = true;
+        bool mouseGestures_ = true;
+        bool pauseIdleMotion_ = false;
+        bool petVisible_ = true;
         UINT dpi_ = 96;
         DWORD sizePercent_ = PetSize::Default;
         Playlist playlist_ = Moves::Idle;
@@ -646,7 +897,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     const auto singleInstance = CreateMutexW(nullptr, FALSE, L"Local\\LittleHippoNativeV2");
     if (!singleInstance) return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (const auto existing = FindWindowW(WindowClass, nullptr)) SetForegroundWindow(existing);
+        if (const auto existing = FindWindowW(WindowClass, nullptr)) PostMessageW(existing, ActivateMessage, 0, 0);
         CloseHandle(singleInstance);
         return 0;
     }
@@ -661,6 +912,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     {
         PetWindow pet(instance);
         if (pet.Open()) {
+            StartupPreference{}.AdoptExistingRegistration();
             MSG message{};
             BOOL next = FALSE;
             while ((next = GetMessageW(&message, nullptr, 0, 0)) > 0) {
