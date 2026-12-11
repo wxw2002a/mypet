@@ -56,6 +56,8 @@ __attribute__((objc_root_class))
 
 @interface NSString : NSObject
 + (instancetype)stringWithFormat:(NSString*)format, ...;
++ (instancetype)stringWithUTF8String:(const char*)string;
+- (const char*)UTF8String;
 @end
 extern "C" Class NSClassFromString(NSString* name);
 
@@ -114,6 +116,8 @@ extern "C" NSString* const NSRunLoopCommonModes;
 
 @interface NSColor : NSObject
 + (instancetype)clearColor;
++ (instancetype)secondaryLabelColor;
++ (instancetype)systemRedColor;
 @end
 
 @interface NSScreen : NSObject
@@ -148,6 +152,8 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (void)setFrameSize:(NSSize)size;
 - (void)setNeedsDisplay:(BOOL)flag;
 - (void)setToolTip:(NSString*)tip;
+- (void)setAccessibilityLabel:(NSString*)label;
+- (void)setAccessibilityHelp:(NSString*)help;
 - (void)keyDown:(NSEvent*)event;
 @end
 
@@ -180,8 +186,8 @@ extern "C" NSString* const NSRunLoopCommonModes;
 + (instancetype)buttonWithTitle:(NSString*)title target:(id)target action:(SEL)action;
 + (instancetype)checkboxWithTitle:(NSString*)title target:(id)target action:(SEL)action;
 - (void)setEnabled:(BOOL)enabled;
-- (void)setAccessibilityLabel:(NSString*)label;
 - (void)setTitle:(NSString*)title;
+- (void)setKeyEquivalent:(NSString*)key;
 - (NSInteger)state;
 - (void)setState:(NSInteger)state;
 @end
@@ -190,11 +196,24 @@ extern "C" NSString* const NSRunLoopCommonModes;
 + (instancetype)boldSystemFontOfSize:(CGFloat)size;
 @end
 
+@interface NSText : NSView
+- (NSString*)string;
+@end
+
 @interface NSTextField : NSView
 + (instancetype)labelWithString:(NSString*)string;
+- (NSString*)stringValue;
 - (void)setStringValue:(NSString*)string;
 - (void)setAlignment:(NSInteger)alignment;
 - (void)setFont:(NSFont*)font;
+- (void)setTextColor:(NSColor*)color;
+- (void)setEditable:(BOOL)editable;
+- (void)setTarget:(id)target;
+- (void)setAction:(SEL)action;
+- (void)setDelegate:(id)delegate;
+- (NSText*)currentEditor;
+- (BOOL)abortEditing;
+- (void)selectText:(id)sender;
 @end
 
 @interface NSImage : NSObject

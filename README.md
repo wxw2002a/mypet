@@ -6,7 +6,7 @@ Little Hippo is a native desktop pet for Windows and Apple silicon Macs. Both ve
 
 Open **Settings…** from the Little Hippo icon in the Windows system tray or the Mac menu bar. Shift-right-click the pet to open its menu directly.
 
-- Use **−** and **+** to move through 75%, 100%, 125%, 150%, and 200%. Changes are immediate. Use **Reset to 100%** to restore the default.
+- Enter a custom percentage (for example, `137.5`) and choose **Apply** or press Enter. You can use up to two decimal places. The **−** and **+** buttons adjust the size by one percentage point, and **Reset to 100%** restores the default. The displayed pet always fits the available screen area.
 - Change **Keep on top**, **Mouse gestures**, **Pause idle motion**, or **Start at login**. Turning off mouse gestures disables belly rub and stretch gestures. You can still play those moves from the menu. Pausing idle motion leaves click actions and sleep animations available.
 - Select **Hide Pet** to free up space. Use the tray or menu bar icon to show it again. The pet remembers where you dragged it, and **Reset Position** returns it to the default corner.
 

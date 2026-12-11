@@ -1,6 +1,7 @@
 #include "cocoa_compat.h"
 #include "../LittleHippoNative/animations.h"
 #include "../LittleHippoNative/input.h"
+#include "../LittleHippoNative/pet_scale.h"
 
 #include <algorithm>
 #include <cmath>
@@ -25,11 +26,11 @@
 namespace {
     constexpr CGFloat CellWidth = 192;
     constexpr CGFloat CellHeight = 208;
-    constexpr NSInteger DefaultPetSize = 100;
-    constexpr std::array<NSInteger, 5> PetSizes{75, 100, 125, 150, 200};
     constexpr NSSize SettingsContent{448, 440};
     constexpr NSTimeInterval DragIdleDelay = 0.19;
-    NSString* const PetSizePreference = @"PetSizePercent";
+    NSString* const PetScalePreference = @"PetScaleHundredths";
+    NSString* const LegacySizePreference = @"PetSizePercent";
+    NSString* const SizeEntryHelp = @"Enter a positive percentage with up to two decimal places.";
     NSString* const KeepOnTopPreference = @"PetKeepOnTop";
     NSString* const GesturesPreference = @"PetMouseGestures";
     NSString* const PauseIdlePreference = @"PetPauseIdleMotion";
@@ -53,14 +54,24 @@ namespace {
 
     NSTimeInterval Now() { return [[NSProcessInfo processInfo] systemUptime]; }
 
-    bool ValidPetSize(NSInteger percent) {
-        return std::find(PetSizes.begin(), PetSizes.end(), percent) != PetSizes.end();
+    PetScale::Value ReadPetScale(NSUserDefaults* defaults) {
+        const auto savedScale = [defaults integerForKey:PetScalePreference];
+        if (savedScale >= static_cast<NSInteger>(PetScale::Minimum) &&
+            savedScale <= static_cast<NSInteger>(PetScale::Maximum)) {
+            return static_cast<PetScale::Value>(savedScale);
+        }
+
+        constexpr std::array<NSInteger, 5> legacySizes{75, 100, 125, 150, 200};
+        const auto legacy = [defaults integerForKey:LegacySizePreference];
+        if (std::find(legacySizes.begin(), legacySizes.end(), legacy) == legacySizes.end()) {
+            return PetScale::Default;
+        }
+        return static_cast<PetScale::Value>(legacy) * PetScale::UnitsPerPercent;
     }
 
-    NSSize FittedPetSize(NSInteger percent, NSSize visible) {
-        const CGFloat scale = std::min({static_cast<CGFloat>(percent) / 100,
-            visible.width / CellWidth, visible.height / CellHeight});
-        return {CellWidth * scale, CellHeight * scale};
+    NSSize FittedPetSize(PetScale::Value scale, NSSize visible) {
+        const auto size = PetScale::Dimensions(scale, CellWidth, CellHeight, visible.width, visible.height);
+        return {size.width, size.height};
     }
 
     NSRect ClampPetFrame(NSRect frame, NSRect visible) {
@@ -71,26 +82,19 @@ namespace {
         return frame;
     }
 
-    NSRect ResizedPetFrame(NSRect frame, NSInteger percent, NSRect visible) {
-        const auto size = FittedPetSize(percent, visible.size);
+    NSRect ResizedPetFrame(NSRect frame, PetScale::Value scale, NSRect visible) {
+        const auto size = FittedPetSize(scale, visible.size);
         frame.origin.x += (frame.size.width - size.width) / 2;
         frame.size = size;
         return ClampPetFrame(frame, visible);
-    }
-
-    NSInteger NextPetSize(NSInteger percent, int step) {
-        const auto current = std::find(PetSizes.begin(), PetSizes.end(), percent);
-        const auto lastIndex = static_cast<std::ptrdiff_t>(PetSizes.size() - 1);
-        const auto index = std::clamp(current - PetSizes.begin() + step, std::ptrdiff_t{0}, lastIndex);
-        return PetSizes[static_cast<size_t>(index)];
     }
 
     NSPoint BottomCenter(NSRect frame) {
         return {frame.origin.x + frame.size.width / 2, frame.origin.y};
     }
 
-    NSRect DefaultPetFrame(NSInteger percent, NSRect visible) {
-        const auto size = FittedPetSize(percent, visible.size);
+    NSRect DefaultPetFrame(PetScale::Value scale, NSRect visible) {
+        const auto size = FittedPetSize(scale, visible.size);
         return ClampPetFrame({{visible.origin.x + visible.size.width - size.width - 24,
             visible.origin.y + 24}, size}, visible);
     }
@@ -228,15 +232,15 @@ namespace {
     NSWindow* _settings;
     NSButton* _sizeDecrease;
     NSButton* _sizeIncrease;
-    NSTextField* _sizeLabel;
-    NSButton* _resetSize;
+    NSTextField* _sizeInput;
+    NSTextField* _sizeFeedback;
     NSButton* _topmostCheck;
     NSButton* _gesturesCheck;
     NSButton* _pauseIdleCheck;
     NSButton* _startupCheck;
     NSButton* _visibilityButton;
     NSMenuItem* _visibilityItem;
-    NSInteger _sizePercent;
+    PetScale::Value _petScale;
     NSTimer* _frameTimer;
     NSTimer* _clickTimer;
     NSTimer* _dragTimer;
@@ -346,18 +350,17 @@ namespace {
         return NO;
     }
     auto* defaults = [NSUserDefaults standardUserDefaults];
-    const auto saved = [defaults integerForKey:PetSizePreference];
-    _sizePercent = ValidPetSize(saved) ? saved : DefaultPetSize;
+    _petScale = ReadPetScale(defaults);
     _keepOnTop = ReadPreference(KeepOnTopPreference, true);
     _mouseGestures = ReadPreference(GesturesPreference, true);
     _pauseIdle = ReadPreference(PauseIdlePreference, false);
-    auto position = DefaultPetFrame(_sizePercent, [display visibleFrame]);
+    auto position = DefaultPetFrame(_petScale, [display visibleFrame]);
     if ([defaults objectForKey:PositionXPreference] && [defaults objectForKey:PositionYPreference]) {
         const NSPoint savedPoint{[defaults doubleForKey:PositionXPreference], [defaults doubleForKey:PositionYPreference]};
         if (std::isfinite(savedPoint.x) && std::isfinite(savedPoint.y)) {
             if (auto* savedScreen = NearestScreen(savedPoint)) {
                 const auto visible = [savedScreen visibleFrame];
-                const auto size = FittedPetSize(_sizePercent, visible.size);
+                const auto size = FittedPetSize(_petScale, visible.size);
                 position = ClampPetFrame({{savedPoint.x - size.width / 2, savedPoint.y}, size}, visible);
             }
         }
@@ -413,7 +416,7 @@ namespace {
     if (!_window) return;
     const auto frame = [_window frame];
     if (auto* display = NearestScreen(BottomCenter(frame))) {
-        [self applyPetFrame:ResizedPetFrame(frame, _sizePercent, [display visibleFrame])];
+        [self applyPetFrame:ResizedPetFrame(frame, _petScale, [display visibleFrame])];
     }
 }
 
@@ -427,7 +430,7 @@ namespace {
 - (void)resetPosition:(id)sender {
     (void)sender;
     if (auto* display = PrimaryScreen()) {
-        [self applyPetFrame:DefaultPetFrame(_sizePercent, [display visibleFrame])];
+        [self applyPetFrame:DefaultPetFrame(_petScale, [display visibleFrame])];
         auto* defaults = [NSUserDefaults standardUserDefaults];
         [defaults removeObjectForKey:PositionXPreference];
         [defaults removeObjectForKey:PositionYPreference];
@@ -649,7 +652,7 @@ namespace {
     next.origin.x += deltaX;
     next.origin.y += deltaY;
     if (auto* display = NearestScreen(cursor)) {
-        next = ResizedPetFrame(next, _sizePercent, [display visibleFrame]);
+        next = ResizedPetFrame(next, _petScale, [display visibleFrame]);
     }
     [self applyPetFrame:next];
 
@@ -758,7 +761,7 @@ namespace {
         const auto pet = [_window frame];
         if (auto* display = NearestScreen(BottomCenter(pet))) {
             const auto visible = [display visibleFrame];
-            const auto largest = ResizedPetFrame(pet, PetSizes.back(), visible);
+            const auto largest = ResizedPetFrame(pet, std::max(_petScale, PetScale::Preview), visible);
             [_settings setFrameOrigin:SettingsNearPet([_settings frame].size, largest, visible).origin];
         }
     }
@@ -794,11 +797,22 @@ namespace {
     SettingsLabel(content, @"Size", {{24, 324}, {400, 21}}, 15);
     _sizeDecrease = SettingsButton(content, self, @"−", @selector(stepPetSize:), {{24, 281}, {44, 32}});
     [_sizeDecrease setAccessibilityLabel:@"Decrease pet size"];
-    _sizeLabel = SettingsLabel(content, @"", {{72, 287}, {64, 22}}, 16);
-    [_sizeLabel setAlignment:NSTextAlignmentCenter];
-    _sizeIncrease = SettingsButton(content, self, @"+", @selector(stepPetSize:), {{140, 281}, {44, 32}});
+    _sizeInput = [[NSTextField alloc] initWithFrame:NSRect{{74, 284}, {101, 26}}];
+    [_sizeInput setAlignment:NSTextAlignmentCenter];
+    [_sizeInput setEditable:YES];
+    [_sizeInput setAccessibilityLabel:@"Pet size percentage"];
+    [_sizeInput setAccessibilityHelp:SizeEntryHelp];
+    [_sizeInput setTarget:self];
+    [_sizeInput setAction:@selector(applyPetSize:)];
+    [_sizeInput setDelegate:(id)self];
+    [content addSubview:_sizeInput];
+    SettingsLabel(content, @"%", {{178, 287}, {15, 19}});
+    _sizeIncrease = SettingsButton(content, self, @"+", @selector(stepPetSize:), {{194, 281}, {40, 32}});
     [_sizeIncrease setAccessibilityLabel:@"Increase pet size"];
-    _resetSize = SettingsButton(content, self, @"Reset to 100%", @selector(resetSize:), {{204, 281}, {128, 32}});
+    auto* apply = SettingsButton(content, self, @"Apply", @selector(applyPetSize:), {{237, 281}, {65, 32}});
+    [apply setKeyEquivalent:@"\r"];
+    SettingsButton(content, self, @"Reset to 100%", @selector(resetSize:), {{307, 281}, {118, 32}});
+    _sizeFeedback = SettingsLabel(content, @"", {{24, 263}, {400, 17}});
 
     SettingsLabel(content, @"Behavior", {{24, 242}, {400, 22}}, 15);
     _topmostCheck = SettingsButton(content, self, @"Keep on top", @selector(toggleOnTop:), {{24, 211}, {400, 23}}, true);
@@ -820,32 +834,78 @@ namespace {
 }
 
 - (void)updateSizeControls {
-    [_sizeLabel setStringValue:[NSString stringWithFormat:@"%ld%%", _sizePercent]];
-    [_sizeDecrease setEnabled:_sizePercent > PetSizes.front()];
-    [_sizeIncrease setEnabled:_sizePercent < PetSizes.back()];
-    [_resetSize setEnabled:_sizePercent != DefaultPetSize];
+    [_sizeInput abortEditing];
+    const auto formatted = PetScale::Format(_petScale);
+    [_sizeInput setStringValue:[NSString stringWithUTF8String:formatted.c_str()]];
+    [self updateSizeButtons:_petScale];
+
+    const auto frame = [_window frame];
+    const auto factor = static_cast<CGFloat>(_petScale) / PetScale::Default;
+    const auto fits = frame.size.width + 0.5 >= CellWidth * factor && frame.size.height + 0.5 >= CellHeight * factor;
+    [self sizeFeedback:fits ? @"Use Apply or Return to set the percentage." : @"Display size is limited to the available screen area."
+        color:[NSColor secondaryLabelColor]];
+}
+
+- (void)sizeFeedback:(NSString*)message color:(NSColor*)color {
+    [_sizeFeedback setTextColor:color];
+    [_sizeFeedback setStringValue:message];
+    [_sizeInput setAccessibilityHelp:message];
+}
+
+- (void)updateSizeButtons:(PetScale::Value)scale {
+    [_sizeDecrease setEnabled:scale > PetScale::Minimum];
+    [_sizeIncrease setEnabled:scale < PetScale::Maximum];
+}
+
+- (std::optional<PetScale::Value>)sizeEntry {
+    auto* editor = [_sizeInput currentEditor];
+    auto* text = editor ? [editor string] : [_sizeInput stringValue];
+    const auto* encoded = [text UTF8String];
+    return encoded ? PetScale::Parse(std::string_view(encoded)) : std::nullopt;
+}
+
+- (void)controlTextDidChange:(NSNotification*)notification {
+    (void)notification;
+    [self updateSizeButtons:[self sizeEntry].value_or(_petScale)];
+    [self sizeFeedback:SizeEntryHelp color:[NSColor secondaryLabelColor]];
+}
+
+- (void)applyPetSize:(id)sender {
+    (void)sender;
+    if (const auto scale = [self sizeEntry]) {
+        [self setPetScale:*scale];
+        return;
+    }
+    const auto minimum = PetScale::Format(PetScale::Minimum);
+    const auto maximum = PetScale::Format(PetScale::Maximum);
+    auto* error = [NSString stringWithFormat:@"Use %@%% to %@%%, with up to two decimals.",
+        [NSString stringWithUTF8String:minimum.c_str()], [NSString stringWithUTF8String:maximum.c_str()]];
+    [self sizeFeedback:error color:[NSColor systemRedColor]];
+    [_settings makeFirstResponder:_sizeInput];
+    [_sizeInput selectText:nil];
 }
 
 - (void)stepPetSize:(NSButton*)button {
-    [self setPetSize:NextPetSize(_sizePercent, button == _sizeDecrease ? -1 : 1)];
+    const auto base = [self sizeEntry].value_or(_petScale);
+    [self setPetScale:PetScale::Step(base, button == _sizeDecrease ? -1 : 1)];
 }
 
 - (void)resetSize:(id)sender {
     (void)sender;
-    [self setPetSize:DefaultPetSize];
+    [self setPetScale:PetScale::Default];
 }
 
-- (void)setPetSize:(NSInteger)percent {
-    if (percent == _sizePercent) return;
-    const auto current = [_window frame];
-    NSScreen* display = NearestScreen(BottomCenter(current));
-    if (!display) return;
-
-    _sizePercent = percent;
-    [self applyPetFrame:ResizedPetFrame(current, percent, [display visibleFrame])];
-    _strokes.Reset();
-    [[NSUserDefaults standardUserDefaults] setInteger:percent forKey:PetSizePreference];
-    [self savePetPosition];
+- (void)setPetScale:(PetScale::Value)scale {
+    if (scale != _petScale) {
+        const auto current = [_window frame];
+        NSScreen* display = NearestScreen(BottomCenter(current));
+        if (!display) return;
+        _petScale = scale;
+        [self applyPetFrame:ResizedPetFrame(current, scale, [display visibleFrame])];
+        _strokes.Reset();
+        [self savePetPosition];
+    }
+    [[NSUserDefaults standardUserDefaults] setInteger:scale forKey:PetScalePreference];
     [self updateSizeControls];
 }
 
@@ -936,7 +996,7 @@ namespace {
 
 int main() {
     @autoreleasepool {
-        LogStartup("Little Hippo 2.2.0 starting");
+        LogStartup("Little Hippo 2.2.1 starting");
         auto* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         __attribute__((objc_precise_lifetime)) HippoController* hippo = [HippoController new];

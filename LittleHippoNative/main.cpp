@@ -7,7 +7,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
-#include <string>
+#include <optional>
+#include <string_view>
 
 #include "animations.h"
 #include "desktop_preferences.h"
@@ -27,6 +28,7 @@ namespace {
     constexpr UINT SettingsDpiMessage = WM_APP + 3;
     constexpr UINT TrayId = 1;
     constexpr unsigned DragPause = 190;
+    constexpr UINT SizeInputLimit = 32;
 
     enum class Motion { Idle, Action, Drag, LyingDown, Sleeping, Waking };
     enum class Click { Single, Double, Wave, Showcase, Wake };
@@ -99,7 +101,7 @@ namespace {
             taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
             if (!RegisterClassExW(&windowClass)) return false;
 
-            sizePercent_ = PetSize::ReadPreference();
+            sizeScale_ = PetSize::ReadPreference();
             keepOnTop_ = DesktopPreferences::ReadFlag(DesktopPreferences::KeepOnTop, true);
             mouseGestures_ = DesktopPreferences::ReadFlag(DesktopPreferences::MouseGestures, true);
             pauseIdleMotion_ = DesktopPreferences::ReadFlag(DesktopPreferences::PauseIdle, false);
@@ -119,32 +121,39 @@ namespace {
                     nullptr, nullptr, instance_, this)) return false;
 
             dpi_ = GetDpiForWindow(window_);
-            const auto size = PetSize::Fit(dpi_, sizePercent_, workArea);
-            if (!renderer_.Initialize(size)) {
+            if (!renderer_.Initialize(PetSize::Fit(dpi_, PetScale::Default, workArea))) {
                 DestroyWindow(window_);
                 return false;
             }
 
-            auto origin = DefaultOrigin(size, workArea, dpi_);
-            if (restorePosition) {
-                const auto x = std::clamp(savedPosition.x, workArea.left, workArea.right - 1);
-                const auto y = std::clamp(savedPosition.y, workArea.top, workArea.bottom);
-                const RECT anchor{x, y, x, y};
-                origin = PetSize::BottomCentered(anchor, size, workArea);
-            } else {
-                const RECT suggested{origin.x, origin.y, origin.x + size.cx, origin.y + size.cy};
-                RECT oldBounds{}, overlap{};
-                if (const auto oldPet = FindWindowW(nullptr, L"Little Hippo");
-                    oldPet && IsWindowVisible(oldPet) && GetWindowRect(oldPet, &oldBounds) &&
-                    IntersectRect(&overlap, &suggested, &oldBounds)) {
-                    const auto margin = MulDiv(24, dpi_, 96);
-                    origin.x = std::max(workArea.left + margin, oldBounds.left - size.cx - margin);
-                    origin = PetSize::ClampOrigin(origin, size, workArea);
+            const auto presentInitial = [&](PetScale::Value scale) {
+                const auto size = PetSize::Fit(dpi_, scale, workArea);
+                auto origin = DefaultOrigin(size, workArea, dpi_);
+                if (restorePosition) {
+                    const auto x = std::clamp(savedPosition.x, workArea.left, workArea.right - 1);
+                    const auto y = std::clamp(savedPosition.y, workArea.top, workArea.bottom);
+                    const RECT anchor{x, y, x, y};
+                    origin = PetSize::BottomCentered(anchor, size, workArea);
+                } else {
+                    const RECT suggested{origin.x, origin.y, origin.x + size.cx, origin.y + size.cy};
+                    RECT oldBounds{}, overlap{};
+                    if (const auto oldPet = FindWindowW(nullptr, L"Little Hippo");
+                        oldPet && IsWindowVisible(oldPet) && GetWindowRect(oldPet, &oldBounds) &&
+                        IntersectRect(&overlap, &suggested, &oldBounds)) {
+                        const auto margin = MulDiv(24, dpi_, 96);
+                        origin.x = std::max(workArea.left + margin, oldBounds.left - size.cx - margin);
+                        origin = PetSize::ClampOrigin(origin, size, workArea);
+                    }
                 }
-            }
-            if (!renderer_.Present(window_, Moves::idle[0].resource, &origin)) {
-                DestroyWindow(window_);
-                return false;
+                return renderer_.ResizeAndPresent(window_, Moves::idle[0].resource, size, origin);
+            };
+            if (!presentInitial(sizeScale_)) {
+                if (sizeScale_ == PetScale::Default || !presentInitial(PetScale::Default)) {
+                    DestroyWindow(window_);
+                    return false;
+                }
+                sizeScale_ = PetScale::Default;
+                restoredDefaultSize_ = true;
             }
             ShowWindow(window_, SW_SHOWNOACTIVATE);
             Idle();
@@ -443,8 +452,8 @@ namespace {
             }
         }
 
-        bool Refit(UINT dpi, DWORD percent, const RECT& anchor, const RECT& workArea) {
-            const auto size = PetSize::Fit(dpi, percent, workArea);
+        bool Refit(UINT dpi, PetScale::Value scale, const RECT& anchor, const RECT& workArea) {
+            const auto size = PetSize::Fit(dpi, scale, workArea);
             if (size.cx <= 0 || size.cy <= 0) return false;
             const auto origin = PetSize::BottomCentered(anchor, size, workArea);
             if (!renderer_.ResizeAndPresent(window_, playlist_[clip_][frame_].resource, size, origin)) return false;
@@ -456,7 +465,10 @@ namespace {
             if (!renderer_.Size().cx) return;
             RECT workArea{};
             if (MonitorWorkArea(MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST), workArea) &&
-                Refit(dpi, sizePercent_, suggested, workArea)) dpi_ = dpi;
+                Refit(dpi, sizeScale_, suggested, workArea)) {
+                dpi_ = dpi;
+                RefreshScaleEditor();
+            }
         }
 
         bool ConstrainPosition() {
@@ -464,8 +476,9 @@ namespace {
             const auto dpi = GetDpiForWindow(window_);
             if (!renderer_.Size().cx || !GetWindowRect(window_, &bounds) ||
                 !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea) ||
-                !Refit(dpi, sizePercent_, bounds, workArea)) return false;
+                !Refit(dpi, sizeScale_, bounds, workArea)) return false;
             dpi_ = dpi;
+            RefreshScaleEditor();
             return true;
         }
 
@@ -487,7 +500,7 @@ namespace {
                 return;
             }
             const auto dpi = GetDpiForWindow(window_);
-            const auto size = PetSize::Fit(dpi, sizePercent_, workArea);
+            const auto size = PetSize::Fit(dpi, sizeScale_, workArea);
             if (size.cx <= 0 || size.cy <= 0 || !renderer_.ResizeAndPresent(window_, playlist_[clip_][frame_].resource,
                     size, DefaultOrigin(size, workArea, dpi))) {
                 Notice(L"Little Hippo could not reset its position.");
@@ -495,6 +508,7 @@ namespace {
             }
             dpi_ = dpi;
             strokes_.Reset();
+            RefreshScaleEditor();
             if (!SavePosition()) Notice(L"Windows could not save the new position.");
             SetPetVisible(true);
         }
@@ -558,18 +572,22 @@ namespace {
             Notice(L"The setting changed for this session. Windows could not save the preference.");
         }
 
-        void SetPetSize(DWORD percent) {
-            if (percent != sizePercent_) {
+        void SetPetSize(PetScale::Value scale) {
+            if (scale != sizeScale_) {
                 RECT bounds{}, workArea{};
                 if (!GetWindowRect(window_, &bounds) ||
                     !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea) ||
-                    !Refit(dpi_, percent, bounds, workArea)) {
-                    Notice(L"Little Hippo could not change size.");
+                    !Refit(dpi_, scale, bounds, workArea)) {
+                    SetScaleFeedback(L"Could not resize. The previous size is still active.");
                     return;
                 }
-                sizePercent_ = percent;
+                sizeScale_ = scale;
             }
-            if (PetSize::SavePreference(percent) != ERROR_SUCCESS) SaveSettingsNotice();
+            restoredDefaultSize_ = false;
+            SyncScaleEditor();
+            if (PetSize::SavePreference(scale) != ERROR_SUCCESS) {
+                SetScaleFeedback(L"Windows could not save this size.");
+            }
         }
 
         static INT_PTR CALLBACK SettingsDialogProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -578,6 +596,8 @@ namespace {
                 SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(self));
                 self->settingsDialog_ = dialog;
                 self->DecorateSettings();
+                SendDlgItemMessageW(dialog, IDC_SIZE_PERCENT, EM_SETLIMITTEXT, SizeInputLimit, 0);
+                self->SyncScaleEditor();
                 self->RefreshSettings();
                 return TRUE;
             }
@@ -588,6 +608,10 @@ namespace {
             case WM_COMMAND:
                 if (LOWORD(wParam) == IDCANCEL) {
                     DestroyWindow(dialog);
+                    return TRUE;
+                }
+                if (LOWORD(wParam) == IDC_SIZE_PERCENT && HIWORD(wParam) == EN_CHANGE) {
+                    self->RefreshScaleEditor();
                     return TRUE;
                 }
                 return HIWORD(wParam) == BN_CLICKED && self->OnSettingsCommand(LOWORD(wParam));
@@ -612,9 +636,10 @@ namespace {
 
         bool OnSettingsCommand(WORD command) {
             switch (command) {
-            case IDC_SIZE_DECREASE: StepSize(false); break;
-            case IDC_SIZE_INCREASE: StepSize(true); break;
-            case IDC_SIZE_RESET: SetPetSize(PetSize::Default); break;
+            case IDC_SIZE_DECREASE: StepSize(-1); break;
+            case IDC_SIZE_INCREASE: StepSize(1); break;
+            case IDC_SIZE_APPLY: ApplySizeInput(); break;
+            case IDC_SIZE_RESET: SetPetSize(PetScale::Default); break;
             case IDC_KEEP_ON_TOP: SetKeepOnTop(!keepOnTop_); break;
             case IDC_MOUSE_GESTURES: SetMouseGestures(!mouseGestures_); break;
             case IDC_PAUSE_IDLE: SetPauseIdleMotion(!pauseIdleMotion_); break;
@@ -627,16 +652,70 @@ namespace {
             return true;
         }
 
-        void StepSize(bool increase) {
-            auto preset = std::find(PetSize::Presets.begin(), PetSize::Presets.end(), sizePercent_);
-            if (preset == PetSize::Presets.end()) return;
-            if (increase) {
-                if (++preset == PetSize::Presets.end()) return;
+        std::optional<PetScale::Value> ReadSizeInput() const {
+            const auto field = GetDlgItem(settingsDialog_, IDC_SIZE_PERCENT);
+            if (GetWindowTextLengthW(field) > static_cast<int>(SizeInputLimit)) return std::nullopt;
+            wchar_t text[SizeInputLimit + 1]{};
+            const auto count = GetWindowTextW(field, text, static_cast<int>(SizeInputLimit + 1));
+            return PetScale::Parse(std::wstring_view(text, count));
+        }
+
+        void ApplySizeInput() {
+            if (const auto scale = ReadSizeInput()) {
+                SetPetSize(*scale);
             } else {
-                if (preset == PetSize::Presets.begin()) return;
-                --preset;
+                SetScaleFeedback(L"Enter a positive percent with up to two decimal places.");
+                const auto field = GetDlgItem(settingsDialog_, IDC_SIZE_PERCENT);
+                SetFocus(field);
+                SendMessageW(field, EM_SETSEL, 0, -1);
             }
-            SetPetSize(*preset);
+        }
+
+        void StepSize(int direction) {
+            SetPetSize(PetScale::Step(ReadSizeInput().value_or(sizeScale_), direction));
+        }
+
+        void SetScaleFeedback(PCWSTR text) const {
+            if (!settingsDialog_) return;
+            const auto feedback = GetDlgItem(settingsDialog_, IDC_SIZE_FEEDBACK);
+            SetWindowTextW(feedback, text);
+            if (*text) NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, feedback, OBJID_CLIENT, CHILDID_SELF);
+        }
+
+        void SyncScaleEditor() const {
+            if (!settingsDialog_) return;
+            const auto formatted = PetScale::Format<wchar_t>(sizeScale_);
+            SetDlgItemTextW(settingsDialog_, IDC_SIZE_PERCENT, formatted.c_str());
+            RefreshScaleEditor();
+        }
+
+        void RefreshScaleEditor() const {
+            if (!settingsDialog_) return;
+            const auto draft = ReadSizeInput();
+            const auto scale = draft.value_or(sizeScale_);
+            const auto decrease = GetDlgItem(settingsDialog_, IDC_SIZE_DECREASE);
+            const auto increase = GetDlgItem(settingsDialog_, IDC_SIZE_INCREASE);
+            const bool canDecrease = scale > PetScale::Minimum;
+            const bool canIncrease = scale < PetScale::Maximum;
+            const auto focused = GetFocus();
+            if (!canDecrease && focused == decrease) {
+                SendMessageW(settingsDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(increase), TRUE);
+            } else if (!canIncrease && focused == increase) {
+                SendMessageW(settingsDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(decrease), TRUE);
+            }
+            EnableWindow(decrease, canDecrease);
+            EnableWindow(increase, canIncrease);
+
+            PCWSTR message = L"";
+            if (draft && *draft == sizeScale_) {
+                const auto factor = (dpi_ / 96.0) * sizeScale_ / PetScale::Default;
+                const auto actual = renderer_.Size();
+                if (restoredDefaultSize_) message = L"Could not restore the saved size. Using 100%.";
+                else if (PetSize::Cell.cx * factor > actual.cx + 0.5 || PetSize::Cell.cy * factor > actual.cy + 0.5) {
+                    message = L"Size is fitted to this screen.";
+                }
+            }
+            SetScaleFeedback(message);
         }
 
         void DecorateSettings() {
@@ -658,25 +737,11 @@ namespace {
 
         void RefreshSettings() const {
             if (!settingsDialog_) return;
-            const auto label = std::to_wstring(sizePercent_) + L'%';
-            SetDlgItemTextW(settingsDialog_, IDC_SIZE_PERCENT, label.c_str());
             SetDlgItemTextW(settingsDialog_, IDC_VISIBILITY, petVisible_ ? L"&Hide Pet" : L"&Show Pet");
             CheckDlgButton(settingsDialog_, IDC_KEEP_ON_TOP, keepOnTop_ ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(settingsDialog_, IDC_MOUSE_GESTURES, mouseGestures_ ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(settingsDialog_, IDC_PAUSE_IDLE, pauseIdleMotion_ ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(settingsDialog_, IDC_START_AT_LOGIN, startup_.Enabled() ? BST_CHECKED : BST_UNCHECKED);
-            const auto decrease = GetDlgItem(settingsDialog_, IDC_SIZE_DECREASE);
-            const auto increase = GetDlgItem(settingsDialog_, IDC_SIZE_INCREASE);
-            const bool canDecrease = sizePercent_ > PetSize::Presets.front();
-            const bool canIncrease = sizePercent_ < PetSize::Presets.back();
-            const auto focused = GetFocus();
-            if (!canDecrease && focused == decrease) {
-                SendMessageW(settingsDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(increase), TRUE);
-            } else if (!canIncrease && focused == increase) {
-                SendMessageW(settingsDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(decrease), TRUE);
-            }
-            EnableWindow(decrease, canDecrease);
-            EnableWindow(increase, canIncrease);
         }
 
         void PlaceSettings() const {
@@ -684,8 +749,8 @@ namespace {
             if (!GetWindowRect(window_, &pet) || !GetWindowRect(settingsDialog_, &dialog) ||
                 !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea)) return;
 
-            // Keep the controls clear of the pet at every preset without moving them between clicks.
-            const auto largest = PetSize::Fit(dpi_, PetSize::Presets.back(), workArea);
+            // Leave room to resize the pet without moving the dialog between clicks.
+            const auto largest = PetSize::Fit(dpi_, std::max(PetScale::Preview, sizeScale_), workArea);
             if (largest.cx <= 0 || largest.cy <= 0) return;
             const auto preview = PetSize::BottomCentered(pet, largest, workArea);
             const auto width = dialog.right - dialog.left;
@@ -876,7 +941,8 @@ namespace {
         bool pauseIdleMotion_ = false;
         bool petVisible_ = true;
         UINT dpi_ = 96;
-        DWORD sizePercent_ = PetSize::Default;
+        PetScale::Value sizeScale_ = PetScale::Default;
+        bool restoredDefaultSize_ = false;
         Playlist playlist_ = Moves::Idle;
         Motion motion_ = Motion::Idle;
         size_t clip_ = 0;

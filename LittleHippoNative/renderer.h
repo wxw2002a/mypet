@@ -8,7 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
-#include <utility>
+#include <limits>
 #include <vector>
 
 #include "pet_size.h"
@@ -53,17 +53,30 @@ public:
     }
 
     bool Present(HWND window, int resource, POINT* destination = nullptr) {
-        const auto* frame = GetFrame(resource);
-        if (!frame) return false;
-        std::memcpy(dibPixels_, frame->pixels.data(), frame->pixels.size());
+        if (resource != presentedResource_) {
+            presentedResource_ = 0;
+            if (cacheSlots_) {
+                const auto* frame = GetFrame(resource);
+                if (!frame) return false;
+                std::memcpy(dibPixels_, frame->pixels.data(), frame->pixels.size());
+            } else if (!Decode(resource, size_, static_cast<BYTE*>(dibPixels_))) {
+                return false;
+            }
+            presentedResource_ = resource;
+        }
         return UpdateWindow(window, size_, destination);
     }
 
 private:
+    static UINT PixelBytes(SIZE size) {
+        if (size.cx <= 0 || size.cy <= 0) return 0;
+        const auto bytes = static_cast<std::uint64_t>(size.cx) * size.cy * 4;
+        return bytes <= std::numeric_limits<UINT>::max() ? static_cast<UINT>(bytes) : 0;
+    }
+
     bool ReplaceBitmap(SIZE requested, HWND window, int resource, POINT* destination) {
-        if (requested.cx <= 0 || requested.cy <= 0) return false;
-        DecodedFrame frame;
-        if (window && !Decode(resource, requested, frame.pixels)) return false;
+        const auto bytes = PixelBytes(requested);
+        if (!bytes) return false;
 
         BITMAPINFO information{};
         information.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -81,13 +94,11 @@ private:
             return false;
         }
 
-        if (window) {
-            std::memcpy(pixels, frame.pixels.data(), frame.pixels.size());
-            if (!UpdateWindow(window, requested, destination)) {
-                SelectObject(dc_, previous);
-                DeleteObject(bitmap);
-                return false;
-            }
+        if (window && (!Decode(resource, requested, static_cast<BYTE*>(pixels)) ||
+                !UpdateWindow(window, requested, destination))) {
+            SelectObject(dc_, previous);
+            DeleteObject(bitmap);
+            return false;
         }
 
         if (bitmap_) DeleteObject(bitmap_);
@@ -95,12 +106,11 @@ private:
         bitmap_ = bitmap;
         dibPixels_ = pixels;
         size_ = requested;
+        presentedResource_ = window ? resource : 0;
         TrimCache();
-        if (window) {
-            frame.resource = resource;
-            frame.lastUsed = ++access_;
-            cache_.front() = std::move(frame);
-        }
+        // Leave unusually large frames in the display bitmap instead of retaining duplicate copies.
+        constexpr std::size_t cacheBudget = 8 * 1024 * 1024;
+        cacheSlots_ = std::min(cache_.size(), cacheBudget / bytes);
         return true;
     }
 
@@ -119,7 +129,8 @@ private:
 
     const DecodedFrame* GetFrame(int resource) {
         DecodedFrame* oldest = &cache_.front();
-        for (auto& entry : cache_) {
+        for (std::size_t index = 0; index < cacheSlots_; ++index) {
+            auto& entry = cache_[index];
             if (entry.resource == resource) {
                 entry.lastUsed = ++access_;
                 return &entry;
@@ -127,13 +138,14 @@ private:
             if (entry.lastUsed < oldest->lastUsed) oldest = &entry;
         }
         oldest->resource = 0;
-        if (!Decode(resource, size_, oldest->pixels)) return nullptr;
+        oldest->pixels.resize(PixelBytes(size_));
+        if (!Decode(resource, size_, oldest->pixels.data())) return nullptr;
         oldest->resource = resource;
         oldest->lastUsed = ++access_;
         return oldest;
     }
 
-    bool Decode(int resource, SIZE size, std::vector<BYTE>& output) {
+    bool Decode(int resource, SIZE size, BYTE* output) {
         using Microsoft::WRL::ComPtr;
         const auto location = FindResourceW(instance_, MAKEINTRESOURCEW(resource), RT_RCDATA);
         if (!location) return false;
@@ -168,9 +180,7 @@ private:
         }
 
         const UINT stride = width * 4;
-        const UINT byteCount = stride * height;
-        output.resize(byteCount);
-        return SUCCEEDED(source->CopyPixels(nullptr, stride, byteCount, output.data()));
+        return SUCCEEDED(source->CopyPixels(nullptr, stride, PixelBytes(size), output));
     }
 
     HINSTANCE instance_;
@@ -180,7 +190,9 @@ private:
     HGDIOBJ previousBitmap_ = nullptr;
     void* dibPixels_ = nullptr;
     SIZE size_{};
+    int presentedResource_ = 0;
     // Six slots keep the idle and sleep loops warm without retaining other animations.
     std::array<DecodedFrame, 6> cache_{};
+    std::size_t cacheSlots_ = 0;
     std::uint64_t access_ = 0;
 };

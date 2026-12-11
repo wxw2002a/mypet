@@ -3,42 +3,43 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <array>
-#include <cstdint>
+#include <cmath>
+
+#include "pet_scale.h"
 
 namespace PetSize {
     inline constexpr SIZE Cell{192, 208};
-    inline constexpr DWORD Default = 100;
-    inline constexpr std::array<DWORD, 5> Presets{75, Default, 125, 150, 200};
     inline constexpr wchar_t PreferenceKey[] = L"Software\\LittleHippo\\Desktop";
-    inline constexpr wchar_t PreferenceName[] = L"SizePercent";
+    inline constexpr wchar_t PreferenceName[] = L"PetScaleHundredths";
+    inline constexpr wchar_t LegacyPreferenceName[] = L"SizePercent";
 
-    inline DWORD ReadPreference(PCWSTR key = PreferenceKey) {
-        DWORD percent = 0;
-        DWORD length = sizeof(percent);
-        const auto result = RegGetValueW(HKEY_CURRENT_USER, key, PreferenceName,
-            RRF_RT_REG_DWORD, nullptr, &percent, &length);
-        if (result == ERROR_SUCCESS && length == sizeof(percent) &&
-            std::find(Presets.begin(), Presets.end(), percent) != Presets.end()) return percent;
-        return Default;
+    inline PetScale::Value ReadPreference(PCWSTR key = PreferenceKey) {
+        const auto read = [key](PCWSTR name) {
+            DWORD value = 0;
+            DWORD length = sizeof(value);
+            const auto result = RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, nullptr, &value, &length);
+            return result == ERROR_SUCCESS && length == sizeof(value) ? value : 0;
+        };
+        if (const auto scale = read(PreferenceName); scale >= PetScale::Minimum) return scale;
+        const auto percent = read(LegacyPreferenceName);
+        if (percent > 0 && percent <= PetScale::Maximum / PetScale::UnitsPerPercent) {
+            return percent * PetScale::UnitsPerPercent;
+        }
+        return PetScale::Default;
     }
 
-    inline LSTATUS SavePreference(DWORD percent, PCWSTR key = PreferenceKey) {
-        if (std::find(Presets.begin(), Presets.end(), percent) == Presets.end()) return ERROR_INVALID_PARAMETER;
-        return RegSetKeyValueW(HKEY_CURRENT_USER, key, PreferenceName, REG_DWORD, &percent, sizeof(percent));
+    inline LSTATUS SavePreference(PetScale::Value scale, PCWSTR key = PreferenceKey) {
+        if (scale < PetScale::Minimum) return ERROR_INVALID_PARAMETER;
+        const DWORD value = scale;
+        return RegSetKeyValueW(HKEY_CURRENT_USER, key, PreferenceName, REG_DWORD, &value, sizeof(value));
     }
 
-    inline SIZE Fit(UINT dpi, DWORD percent, const RECT& workArea) {
+    inline SIZE Fit(UINT dpi, PetScale::Value scale, const RECT& workArea) {
         const auto width = workArea.right - workArea.left;
         const auto height = workArea.bottom - workArea.top;
-        const SIZE requested{MulDiv(Cell.cx, dpi * percent, 9600), MulDiv(Cell.cy, dpi * percent, 9600)};
-        if (requested.cx <= 0 || requested.cy <= 0 || width <= 0 || height <= 0) return {};
-        if (requested.cx <= width && requested.cy <= height) return requested;
-
-        if (static_cast<std::int64_t>(width) * requested.cy <= static_cast<std::int64_t>(height) * requested.cx) {
-            return {width, std::clamp<LONG>(MulDiv(width, requested.cy, requested.cx), 1, height)};
-        }
-        return {std::clamp<LONG>(MulDiv(height, requested.cx, requested.cy), 1, width), height};
+        const auto factor = dpi / 96.0;
+        const auto fitted = PetScale::Dimensions(scale, Cell.cx * factor, Cell.cy * factor, width, height);
+        return {std::lround(fitted.width), std::lround(fitted.height)};
     }
 
     inline POINT ClampOrigin(POINT origin, SIZE size, const RECT& workArea) {
