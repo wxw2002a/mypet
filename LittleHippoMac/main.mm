@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@ namespace {
     constexpr CGFloat CellHeight = 208;
     constexpr NSInteger DefaultPetSize = 100;
     constexpr std::array<NSInteger, 5> PetSizes{75, 100, 125, 150, 200};
+    constexpr NSSize SizePanelContent{184, 52};
     NSString* const PetSizePreference = @"PetSizePercent";
     constexpr NSInteger LoginEnabled = 1;
     constexpr NSInteger LoginNeedsApproval = 2;
@@ -55,6 +57,40 @@ namespace {
         frame.origin.x = std::clamp(frame.origin.x, visible.origin.x, visible.origin.x + spareWidth);
         frame.origin.y = std::clamp(frame.origin.y, visible.origin.y, visible.origin.y + spareHeight);
         return frame;
+    }
+
+    NSRect ResizedPetFrame(NSRect frame, NSInteger percent, NSRect visible) {
+        const auto size = FittedPetSize(percent, visible.size);
+        frame.origin.x += (frame.size.width - size.width) / 2;
+        frame.size = size;
+        return ClampPetFrame(frame, visible);
+    }
+
+    NSInteger NextPetSize(NSInteger percent, int step) {
+        const auto current = std::find(PetSizes.begin(), PetSizes.end(), percent);
+        const auto lastIndex = static_cast<std::ptrdiff_t>(PetSizes.size() - 1);
+        const auto index = std::clamp(current - PetSizes.begin() + step, std::ptrdiff_t{0}, lastIndex);
+        return PetSizes[static_cast<size_t>(index)];
+    }
+
+    NSPoint SizePanelOrigin(NSSize panel, NSRect pet, NSRect largestPet, NSRect visible) {
+        constexpr CGFloat gap = 12;
+        const auto rightEdge = visible.origin.x + visible.size.width;
+        const auto topEdge = visible.origin.y + visible.size.height;
+        // Reserve space for repeated + presses before falling back to the current size.
+        for (const auto& area : {largestPet, pet}) {
+            const auto left = area.origin.x - panel.width - gap;
+            const auto right = area.origin.x + area.size.width + gap;
+            const auto above = area.origin.y + area.size.height + gap;
+            const auto below = area.origin.y - panel.height - gap;
+            const auto middleX = area.origin.x + (area.size.width - panel.width) / 2;
+            const auto middleY = area.origin.y + (area.size.height - panel.height) / 2;
+            if (left >= visible.origin.x) return ClampPetFrame({{left, middleY}, panel}, visible).origin;
+            if (right + panel.width <= rightEdge) return ClampPetFrame({{right, middleY}, panel}, visible).origin;
+            if (above + panel.height <= topEdge) return ClampPetFrame({{middleX, above}, panel}, visible).origin;
+            if (below >= visible.origin.y) return ClampPetFrame({{middleX, below}, panel}, visible).origin;
+        }
+        return ClampPetFrame({{visible.origin.x, topEdge - panel.height}, panel}, visible).origin;
     }
 
     void LogStartup(const char* message) {
@@ -113,7 +149,10 @@ namespace {
     HippoView* _view;
     NSStatusItem* _status;
     NSMenu* _menu;
-    NSMenu* _sizeMenu;
+    NSPanel* _sizePanel;
+    NSButton* _sizeDecrease;
+    NSButton* _sizeIncrease;
+    NSTextField* _sizeLabel;
     NSMenuItem* _startup;
     NSInteger _sizePercent;
     NSTimer* _frameTimer;
@@ -468,54 +507,78 @@ namespace {
     [self item:@"Sleep or Wake" action:@selector(sleep:) key:@""];
     [self item:@"Play All Moves" action:@selector(showcase:) key:@""];
     [_menu addItem:[NSMenuItem separatorItem]];
-    [self makeSizeMenu];
+    [self item:@"Pet Size…" action:@selector(showSizePanel:) key:@""];
     _startup = [self item:@"Open at Login" action:@selector(toggleStartup:) key:@""];
     [self item:@"Controls" action:@selector(controls:) key:@""];
     [self item:@"Quit Little Hippo" action:@selector(exitApp:) key:@"q"];
 }
 
-- (void)makeSizeMenu {
-    _sizeMenu = [[NSMenu alloc] initWithTitle:@"Pet Size"];
-    for (const auto percent : PetSizes) {
-        auto* title = [NSString stringWithFormat:@"%ld%%", percent];
-        auto* item = [[NSMenuItem alloc] initWithTitle:title action:@selector(changePetSize:) keyEquivalent:@""];
-        [item setTarget:self];
-        [item setTag:percent];
-        [_sizeMenu addItem:item];
+- (void)showSizePanel:(id)sender {
+    (void)sender;
+    if (!_sizePanel) [self makeSizePanel];
+    if (auto* display = [self petScreen]) {
+        const auto visible = [display visibleFrame];
+        const auto pet = [_window frame];
+        const auto largest = ResizedPetFrame(pet, PetSizes.back(), visible);
+        [_sizePanel setFrameOrigin:SizePanelOrigin([_sizePanel frame].size, pet, largest, visible)];
     }
-    auto* parent = [[NSMenuItem alloc] initWithTitle:@"Pet Size" action:nullptr keyEquivalent:@""];
-    [_menu addItem:parent];
-    [_menu setSubmenu:_sizeMenu forItem:parent];
-    [self updateSizeMenu];
+    [self updateSizePanel];
+    [_sizePanel makeKeyAndOrderFront:nil];
+    [_sizePanel orderFrontRegardless];
 }
 
-- (void)updateSizeMenu {
-    for (const auto percent : PetSizes) {
-        [[_sizeMenu itemWithTag:percent] setState:percent == _sizePercent
-            ? NSControlStateValueOn : NSControlStateValueOff];
-    }
+- (void)makeSizePanel {
+    const NSRect frame{{0, 0}, SizePanelContent};
+    _sizePanel = [[NSPanel alloc] initWithContentRect:frame
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow
+        backing:NSBackingStoreBuffered defer:NO];
+    [_sizePanel setTitle:@"Pet Size"];
+    [_sizePanel setReleasedWhenClosed:NO];
+    [_sizePanel setFloatingPanel:YES];
+    [_sizePanel setHidesOnDeactivate:NO];
+
+    auto* content = [[NSView alloc] initWithFrame:frame];
+    _sizeDecrease = [NSButton buttonWithTitle:@"−" target:self action:@selector(stepPetSize:)];
+    [_sizeDecrease setFrame:NSRect{{12, 12}, {44, 28}}];
+    [_sizeDecrease setAccessibilityLabel:@"Decrease pet size"];
+    _sizeLabel = [NSTextField labelWithString:@""];
+    [_sizeLabel setFrame:NSRect{{60, 16}, {64, 20}}];
+    [_sizeLabel setAlignment:NSTextAlignmentCenter];
+    _sizeIncrease = [NSButton buttonWithTitle:@"+" target:self action:@selector(stepPetSize:)];
+    [_sizeIncrease setFrame:NSRect{{128, 12}, {44, 28}}];
+    [_sizeIncrease setAccessibilityLabel:@"Increase pet size"];
+    [content addSubview:_sizeDecrease];
+    [content addSubview:_sizeLabel];
+    [content addSubview:_sizeIncrease];
+    [_sizePanel setContentView:content];
 }
 
-- (void)changePetSize:(NSMenuItem*)item {
-    const auto percent = [item tag];
-    if (!ValidPetSize(percent)) return;
+- (NSScreen*)petScreen {
     NSScreen* display = [_window screen];
-    if (!display) display = [NSScreen mainScreen];
+    return display ? display : [NSScreen mainScreen];
+}
+
+- (void)updateSizePanel {
+    [_sizeLabel setStringValue:[NSString stringWithFormat:@"%ld%%", _sizePercent]];
+    [_sizeDecrease setEnabled:_sizePercent > PetSizes.front()];
+    [_sizeIncrease setEnabled:_sizePercent < PetSizes.back()];
+}
+
+- (void)stepPetSize:(NSButton*)button {
+    const auto percent = NextPetSize(_sizePercent, button == _sizeDecrease ? -1 : 1);
+    if (percent == _sizePercent) return;
+    NSScreen* display = [self petScreen];
     if (!display) return;
 
-    const auto screen = [display visibleFrame];
-    auto frame = [_window frame];
-    const auto size = FittedPetSize(percent, screen.size);
-    frame.origin.x += (frame.size.width - size.width) / 2;
-    frame.size = size;
-    [_window setFrame:ClampPetFrame(frame, screen) display:NO];
-    [_view setFrameSize:size];
+    const auto frame = ResizedPetFrame([_window frame], percent, [display visibleFrame]);
+    [_window setFrame:frame display:NO];
+    [_view setFrameSize:frame.size];
     [_view setNeedsDisplay:YES];
     _strokes.Reset();
 
     _sizePercent = percent;
     [[NSUserDefaults standardUserDefaults] setInteger:percent forKey:PetSizePreference];
-    [self updateSizeMenu];
+    [self updateSizePanel];
 }
 
 - (void)menuWillOpen:(NSMenu*)menu {
@@ -577,7 +640,7 @@ namespace {
 
 int main() {
     @autoreleasepool {
-        LogStartup("Little Hippo 2.1.0 starting");
+        LogStartup("Little Hippo 2.1.1 starting");
         auto* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         __attribute__((objc_precise_lifetime)) HippoController* hippo = [HippoController new];

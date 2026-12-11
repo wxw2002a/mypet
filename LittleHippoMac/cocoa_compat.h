@@ -24,6 +24,9 @@ struct NSSize { CGFloat width, height; };
 struct NSRect { NSPoint origin; NSSize size; };
 
 inline constexpr NSUInteger NSWindowStyleMaskBorderless = 0;
+inline constexpr NSUInteger NSWindowStyleMaskTitled = 1 << 0;
+inline constexpr NSUInteger NSWindowStyleMaskClosable = 1 << 1;
+inline constexpr NSUInteger NSWindowStyleMaskUtilityWindow = 1 << 4;
 inline constexpr NSUInteger NSBackingStoreBuffered = 2;
 inline constexpr NSInteger NSFloatingWindowLevel = 3;
 inline constexpr NSUInteger NSWindowCollectionBehaviorCanJoinAllSpaces = 1;
@@ -40,6 +43,7 @@ inline constexpr NSUInteger NSEventModifierFlagCommand = 1 << 20;
 inline constexpr NSInteger NSControlStateValueOn = 1;
 inline constexpr NSInteger NSControlStateValueOff = 0;
 inline constexpr CGFloat NSVariableStatusItemLength = -1;
+inline constexpr NSInteger NSTextAlignmentCenter = 2;
 
 @class NSString, NSView, NSEvent, NSColor, NSWindow, NSError, NSMenu, NSImage, NSNotification;
 
@@ -126,11 +130,13 @@ extern "C" NSString* const NSRunLoopCommonModes;
 
 @interface NSView : NSObject
 - (instancetype)initWithFrame:(NSRect)frame;
+- (void)addSubview:(NSView*)view;
 - (void)updateTrackingAreas;
 - (void)addTrackingArea:(NSTrackingArea*)area;
 - (void)removeTrackingArea:(NSTrackingArea*)area;
 - (NSRect)bounds;
 - (NSPoint)convertPoint:(NSPoint)point fromView:(NSView*)view;
+- (void)setFrame:(NSRect)frame;
 - (void)setFrameSize:(NSSize)size;
 - (void)setNeedsDisplay:(BOOL)flag;
 - (void)keyDown:(NSEvent*)event;
@@ -145,6 +151,7 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (void)setLevel:(NSInteger)level;
 - (void)setCollectionBehavior:(NSUInteger)behavior;
 - (void)setReleasedWhenClosed:(BOOL)released;
+- (void)setHidesOnDeactivate:(BOOL)hides;
 - (void)setContentView:(NSView*)view;
 - (void)setAcceptsMouseMovedEvents:(BOOL)accepts;
 - (void)setTitle:(NSString*)title;
@@ -155,6 +162,22 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (NSScreen*)screen;
 - (void)setFrame:(NSRect)frame display:(BOOL)flag;
 - (void)setFrameOrigin:(NSPoint)point;
+@end
+
+@interface NSPanel : NSWindow
+- (void)setFloatingPanel:(BOOL)floating;
+@end
+
+@interface NSButton : NSView
++ (instancetype)buttonWithTitle:(NSString*)title target:(id)target action:(SEL)action;
+- (void)setEnabled:(BOOL)enabled;
+- (void)setAccessibilityLabel:(NSString*)label;
+@end
+
+@interface NSTextField : NSView
++ (instancetype)labelWithString:(NSString*)string;
+- (void)setStringValue:(NSString*)string;
+- (void)setAlignment:(NSInteger)alignment;
 @end
 
 @interface NSImage : NSObject
@@ -170,8 +193,6 @@ extern "C" NSString* const NSRunLoopCommonModes;
 + (instancetype)separatorItem;
 - (instancetype)initWithTitle:(NSString*)title action:(SEL)action keyEquivalent:(NSString*)key;
 - (void)setTarget:(id)target;
-- (void)setTag:(NSInteger)tag;
-- (NSInteger)tag;
 - (void)setState:(NSInteger)state;
 @end
 
@@ -179,8 +200,6 @@ extern "C" NSString* const NSRunLoopCommonModes;
 + (void)popUpContextMenu:(NSMenu*)menu withEvent:(NSEvent*)event forView:(NSView*)view;
 - (instancetype)initWithTitle:(NSString*)title;
 - (void)addItem:(NSMenuItem*)item;
-- (NSMenuItem*)itemWithTag:(NSInteger)tag;
-- (void)setSubmenu:(NSMenu*)submenu forItem:(NSMenuItem*)item;
 - (void)setDelegate:(id)delegate;
 @end
 

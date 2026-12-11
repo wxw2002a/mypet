@@ -10,6 +10,7 @@
 
 #include "animations.h"
 #include "input.h"
+#include "pet_size_dialog.h"
 #include "renderer.h"
 #include "startup.h"
 
@@ -21,13 +22,12 @@ namespace {
     constexpr UINT_PTR DragPauseTimer = 3;
     constexpr UINT TrayMessage = WM_APP + 1;
     constexpr UINT TrayId = 1;
-    constexpr UINT MenuSizeFirst = 121;
     constexpr unsigned DragPause = 190;
 
     enum class Motion { Idle, Action, Drag, LyingDown, Sleeping, Waking };
     enum class Click { Single, Double, Wave, Showcase, Wake };
     enum Command { MenuGreeting = 101, MenuJump, MenuStretch, MenuRub, MenuSleep,
-                   MenuShowcase, MenuControls, MenuStartup, MenuExit };
+                   MenuShowcase, MenuControls, MenuStartup, MenuExit, MenuSize };
 
     POINT Position(LPARAM parameter) { return {GET_X_LPARAM(parameter), GET_Y_LPARAM(parameter)}; }
 
@@ -89,6 +89,10 @@ namespace {
             Play(Moves::Idle, Motion::Idle);
             AddTrayIcon();
             return true;
+        }
+
+        bool ProcessDialogMessage(MSG& message) const {
+            return sizeDialog_ && IsDialogMessageW(sizeDialog_, &message);
         }
 
     private:
@@ -159,6 +163,7 @@ namespace {
                 ChangeDpi(HIWORD(wParam), *reinterpret_cast<RECT*>(lParam));
                 return 0;
             case WM_DESTROY:
+                if (sizeDialog_) DestroyWindow(sizeDialog_);
                 RemoveTrayIcon();
                 KillTimer(window_, AnimationTimer);
                 KillTimer(window_, ClickTimer);
@@ -372,15 +377,116 @@ namespace {
                 if (!GetWindowRect(window_, &bounds) ||
                     !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea) ||
                     !Refit(dpi_, percent, bounds, workArea)) {
-                    MessageBoxW(window_, L"Little Hippo could not change size.", WindowTitle, MB_OK | MB_ICONWARNING);
+                    MessageBoxW(sizeDialog_, L"Little Hippo could not change size.", WindowTitle, MB_OK | MB_ICONWARNING);
                     return;
                 }
                 sizePercent_ = percent;
             }
             if (PetSize::SavePreference(percent) != ERROR_SUCCESS) {
-                MessageBoxW(window_, L"The size changed for this session. Windows could not save the preference.",
+                MessageBoxW(sizeDialog_, L"The size changed for this session. Windows could not save the preference.",
                     WindowTitle, MB_OK | MB_ICONWARNING);
             }
+        }
+
+        static INT_PTR CALLBACK SizeDialogProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+            if (message == WM_INITDIALOG) {
+                const auto self = reinterpret_cast<PetWindow*>(lParam);
+                SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(self));
+                self->sizeDialog_ = dialog;
+                self->RefreshSizeDialog();
+                return TRUE;
+            }
+
+            const auto self = reinterpret_cast<PetWindow*>(GetWindowLongPtrW(dialog, DWLP_USER));
+            if (!self) return FALSE;
+            switch (message) {
+            case WM_COMMAND:
+                switch (LOWORD(wParam)) {
+                case IDC_SIZE_DECREASE:
+                case IDC_SIZE_INCREASE:
+                    if (HIWORD(wParam) == BN_CLICKED) self->StepSize(LOWORD(wParam) == IDC_SIZE_INCREASE);
+                    return TRUE;
+                case IDCANCEL:
+                    DestroyWindow(dialog);
+                    return TRUE;
+                }
+                break;
+            case WM_CLOSE:
+                DestroyWindow(dialog);
+                return TRUE;
+            case WM_NCDESTROY:
+                self->sizeDialog_ = nullptr;
+                break;
+            }
+            return FALSE;
+        }
+
+        void StepSize(bool increase) {
+            auto preset = std::find(PetSize::Presets.begin(), PetSize::Presets.end(), sizePercent_);
+            if (preset == PetSize::Presets.end()) return;
+            if (increase) {
+                if (++preset == PetSize::Presets.end()) return;
+            } else {
+                if (preset == PetSize::Presets.begin()) return;
+                --preset;
+            }
+            SetPetSize(*preset);
+            RefreshSizeDialog();
+        }
+
+        void RefreshSizeDialog() const {
+            const auto label = std::to_wstring(sizePercent_) + L'%';
+            SetDlgItemTextW(sizeDialog_, IDC_SIZE_PERCENT, label.c_str());
+            const auto decrease = GetDlgItem(sizeDialog_, IDC_SIZE_DECREASE);
+            const auto increase = GetDlgItem(sizeDialog_, IDC_SIZE_INCREASE);
+            const bool canDecrease = sizePercent_ > PetSize::Presets.front();
+            const bool canIncrease = sizePercent_ < PetSize::Presets.back();
+            const auto focused = GetFocus();
+            if (!canDecrease && focused == decrease) {
+                SendMessageW(sizeDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(increase), TRUE);
+            } else if (!canIncrease && focused == increase) {
+                SendMessageW(sizeDialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(decrease), TRUE);
+            }
+            EnableWindow(decrease, canDecrease);
+            EnableWindow(increase, canIncrease);
+        }
+
+        void PlaceSizeDialog() const {
+            RECT pet{}, dialog{}, workArea{};
+            if (!GetWindowRect(window_, &pet) || !GetWindowRect(sizeDialog_, &dialog) ||
+                !MonitorWorkArea(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), workArea)) return;
+
+            // Keep the controls clear of the pet at every preset without moving them between clicks.
+            const auto largest = PetSize::Fit(dpi_, PetSize::Presets.back(), workArea);
+            if (largest.cx <= 0 || largest.cy <= 0) return;
+            const auto preview = PetSize::BottomCentered(pet, largest, workArea);
+            const auto width = dialog.right - dialog.left;
+            const auto height = dialog.bottom - dialog.top;
+            const auto gap = MulDiv(12, dpi_, 96);
+            POINT origin{preview.x - width - gap, preview.y + largest.cy - height};
+            if (origin.x < workArea.left) origin.x = preview.x + largest.cx + gap;
+            if (origin.x + width > workArea.right) {
+                origin.x = preview.x;
+                origin.y = preview.y - height - gap;
+                if (origin.y < workArea.top) origin.y = preview.y + largest.cy + gap;
+            }
+            origin.x = std::clamp(origin.x, workArea.left, std::max(workArea.left, workArea.right - width));
+            origin.y = std::clamp(origin.y, workArea.top, std::max(workArea.top, workArea.bottom - height));
+            SetWindowPos(sizeDialog_, nullptr, origin.x, origin.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+
+        void ShowSizeDialog() {
+            if (!sizeDialog_) {
+                if (!CreateDialogParamW(instance_, MAKEINTRESOURCEW(IDD_PET_SIZE), window_, SizeDialogProcedure,
+                    reinterpret_cast<LPARAM>(this))) {
+                    MessageBoxW(window_, L"Little Hippo could not open the size settings.",
+                        WindowTitle, MB_OK | MB_ICONWARNING);
+                    return;
+                }
+                PlaceSizeDialog();
+            }
+            ShowWindow(sizeDialog_, SW_SHOW);
+            SetForegroundWindow(sizeDialog_);
         }
 
         bool OnKey(WPARAM key) {
@@ -440,7 +546,7 @@ namespace {
             }
             ScreenToClient(window_, &anchor);
             ShowMenu(anchor);
-            if (IsWindow(window_)) {
+            if (IsWindow(window_) && (!sizeDialog_ || GetForegroundWindow() != sizeDialog_)) {
                 auto icon = TrayData();
                 Shell_NotifyIconW(NIM_SETFOCUS, &icon);
             }
@@ -458,15 +564,7 @@ namespace {
             AppendMenuW(menu, MF_STRING, MenuSleep, IsAsleep() ? L"Wake Up" : L"Sleep");
             AppendMenuW(menu, MF_STRING, MenuShowcase, L"Play All Moves");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            if (const auto sizes = CreatePopupMenu()) {
-                for (UINT index = 0; index < PetSize::Presets.size(); ++index) {
-                    const auto percent = PetSize::Presets[index];
-                    const auto label = std::to_wstring(percent) + L'%';
-                    const auto selected = percent == sizePercent_ ? MF_CHECKED : MF_UNCHECKED;
-                    AppendMenuW(sizes, MF_STRING | selected, MenuSizeFirst + index, label.c_str());
-                }
-                if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sizes), L"Pet Size")) DestroyMenu(sizes);
-            }
+            AppendMenuW(menu, MF_STRING, MenuSize, L"Pet Size\u2026");
             AppendMenuW(menu, MF_STRING | (startup_.Enabled() ? MF_CHECKED : MF_UNCHECKED),
                 MenuStartup, L"Start with Windows");
             AppendMenuW(menu, MF_STRING, MenuControls, L"Controls");
@@ -483,10 +581,6 @@ namespace {
 
         void Perform(UINT command) {
             CancelClick();
-            if (command >= MenuSizeFirst && command - MenuSizeFirst < PetSize::Presets.size()) {
-                SetPetSize(PetSize::Presets[command - MenuSizeFirst]);
-                return;
-            }
             switch (command) {
             case MenuGreeting: Play(Moves::Greet); break;
             case MenuJump: Play(Moves::Jump); break;
@@ -494,6 +588,7 @@ namespace {
             case MenuRub: Play(Moves::Rub); break;
             case MenuSleep: ToggleSleep(); break;
             case MenuShowcase: Play(Moves::Showcase); break;
+            case MenuSize: ShowSizeDialog(); break;
             case MenuStartup: {
                 bool enabled = false;
                 if (startup_.Toggle(enabled) != ERROR_SUCCESS) {
@@ -522,6 +617,7 @@ namespace {
 
         HINSTANCE instance_;
         HWND window_ = nullptr;
+        HWND sizeDialog_ = nullptr;
         SpriteRenderer renderer_;
         StartupPreference startup_;
         PetStrokes strokes_;
@@ -568,6 +664,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             MSG message{};
             BOOL next = FALSE;
             while ((next = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+                if (pet.ProcessDialogMessage(message)) continue;
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }

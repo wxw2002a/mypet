@@ -4,6 +4,7 @@ targets: [ x86_64-macos, arm64-macos ]
 install-name: /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit
 exports:
   - targets: [ x86_64-macos, arm64-macos ]
-    objc-classes: [ NSApplication, NSWindow, NSView, NSImage, NSColor, NSScreen, NSEvent,
+    objc-classes: [ NSApplication, NSWindow, NSPanel, NSView, NSButton, NSTextField,
+                    NSImage, NSColor, NSScreen, NSEvent,
                     NSTrackingArea, NSMenu, NSMenuItem, NSStatusBar, NSAlert ]
 ...
