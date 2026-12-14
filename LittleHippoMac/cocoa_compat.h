@@ -234,6 +234,7 @@ extern "C" NSString* const NSRunLoopCommonModes;
 - (instancetype)initWithTitle:(NSString*)title action:(SEL)action keyEquivalent:(NSString*)key;
 - (void)setTarget:(id)target;
 - (void)setTitle:(NSString*)title;
+- (void)setState:(NSInteger)state;
 @end
 
 @interface NSMenu : NSObject

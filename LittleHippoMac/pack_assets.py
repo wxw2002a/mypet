@@ -22,13 +22,7 @@ ICON_RECORDS = (
 
 
 def collect_frames() -> dict[int, Image.Image]:
-    shared = run_path(str(WINDOWS_PACKER))
-    read_frames = shared["read_frames"]
-    row_counts = shared["ATLAS_COUNTS"]
-    frames = read_frames(shared["ATLAS"], 8, row_counts)
-    for row, strip in enumerate(shared["STRIPS"], start=len(row_counts)):
-        frames.update(read_frames(strip, 6, (6,), first_row=row))
-    return frames
+    return run_path(str(WINDOWS_PACKER))["collect_frames"]()
 
 
 def icon_png(pet: Image.Image, size: int) -> bytes:

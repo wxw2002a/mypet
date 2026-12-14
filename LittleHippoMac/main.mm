@@ -43,7 +43,7 @@ namespace {
     constexpr auto Work = std::array{Clip{Moves::work}};
     constexpr auto Review = std::array{Clip{Moves::check}};
     constexpr auto LookAround = std::array{Clip{Moves::lookA}, Clip{Moves::lookB}};
-    enum class Motion { Idle, Action, Drag, LyingDown, Sleeping, Waking };
+    enum class Motion { Idle, Working, Action, Drag, LyingDown, Sleeping, Waking };
     enum class Click { Single, Double, Wave, Showcase, Wake };
 
     struct DecodedFrame {
@@ -240,6 +240,7 @@ namespace {
     NSButton* _startupCheck;
     NSButton* _visibilityButton;
     NSMenuItem* _visibilityItem;
+    NSMenuItem* _workModeItem;
     PetScale::Value _petScale;
     NSTimer* _frameTimer;
     NSTimer* _clickTimer;
@@ -247,7 +248,7 @@ namespace {
     Playlist _playlist;
     Motion _motion;
     PetStrokes _strokes;
-    std::array<DecodedFrame, 6> _cache;
+    std::array<DecodedFrame, 8> _cache;
     std::uint64_t _access;
     size_t _clip;
     size_t _frame;
@@ -262,6 +263,7 @@ namespace {
     bool _mouseGestures;
     bool _pauseIdle;
     bool _hidden;
+    bool _workMode;
 }
 - (BOOL)start;
 - (void)leftDown:(NSEvent*)event;
@@ -394,7 +396,7 @@ namespace {
     [[_status button] setImage:icon];
     [[_status button] setToolTip:@"Little Hippo"];
     [_status setMenu:_menu];
-    [self idle];
+    [self resumeBackgroundMotion];
     [_window makeKeyAndOrderFront:nil];
     if (_keepOnTop) [_window orderFrontRegardless];
     LogStartup("Desktop pet shown");
@@ -468,7 +470,7 @@ namespace {
     [_dragTimer invalidate];
     _frameTimer = _dragTimer = nil;
     _held = _dragging = false;
-    if (_motion == Motion::Drag) [self idle];
+    if (_motion == Motion::Drag) [self resumeBackgroundMotion];
     [self updateGestureTracking];
     [_window orderOut:nil];
     _view.image = nil;
@@ -517,7 +519,25 @@ namespace {
     [self showPet];
     [self play:playlist motion:Motion::Action fromFrame:0];
 }
-- (void)idle { [self play:Moves::Idle motion:Motion::Idle fromFrame:0]; }
+
+- (void)resumeBackgroundMotion {
+    if (_workMode) [self play:Moves::Typing motion:Motion::Working fromFrame:0];
+    else [self play:Moves::Idle motion:Motion::Idle fromFrame:0];
+}
+
+- (void)toggleWorkMode:(id)sender {
+    (void)sender;
+    _workMode = !_workMode;
+    [_workModeItem setState:_workMode ? NSControlStateValueOn : NSControlStateValueOff];
+    if (_workMode) {
+        [self showPet];
+        if ([self isAsleep]) {
+            [self wake];
+            return;
+        }
+    }
+    if (_motion == Motion::Idle || _motion == Motion::Working) [self resumeBackgroundMotion];
+}
 
 - (void)drawPose {
     [_frameTimer invalidate];
@@ -547,10 +567,11 @@ namespace {
     } else if (_motion == Motion::LyingDown) {
         [self play:Moves::Sleep motion:Motion::Sleeping fromFrame:0];
         return;
-    } else if (_motion == Motion::Idle || _motion == Motion::Sleeping || _motion == Motion::Drag) {
+    } else if (_motion == Motion::Idle || _motion == Motion::Working ||
+               _motion == Motion::Sleeping || _motion == Motion::Drag) {
         _clip = _frame = 0;
     } else {
-        [self idle];
+        [self resumeBackgroundMotion];
         return;
     }
     [self drawPose];
@@ -611,7 +632,7 @@ namespace {
     _dragTimer = nil;
     if (wasDrag) {
         [self savePetPosition];
-        [self idle];
+        [self resumeBackgroundMotion];
         return;
     }
 
@@ -679,7 +700,8 @@ namespace {
 }
 
 - (void)hover:(NSEvent*)event {
-    if (!_mouseGestures || _held || _clickTimer || _motion != Motion::Idle) return;
+    if (!_mouseGestures || _held || _clickTimer ||
+        (_motion != Motion::Idle && _motion != Motion::Working)) return;
     const auto point = [_view convertPoint:[event locationInWindow] fromView:nil];
     const auto bounds = [_view bounds];
     if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
@@ -726,6 +748,7 @@ namespace {
     [self item:@"Settings…" action:@selector(showSettings:) key:@"," inMenu:_menu];
     _visibilityItem = [self item:@"Hide Pet" action:@selector(toggleVisibility:) key:@"" inMenu:_menu];
     [self item:@"Reset Position" action:@selector(resetPosition:) key:@"" inMenu:_menu];
+    _workModeItem = [self item:@"Work Mode" action:@selector(toggleWorkMode:) key:@"" inMenu:_menu];
     [_menu addItem:[NSMenuItem separatorItem]];
 
     auto* moves = [[NSMenu alloc] initWithTitle:@"Moves"];
@@ -739,6 +762,7 @@ namespace {
     [moves addItem:[NSMenuItem separatorItem]];
     [self item:@"Clasp Paws" action:@selector(clasp:) key:@"" inMenu:moves];
     [self item:@"Focused Work" action:@selector(work:) key:@"" inMenu:moves];
+    [self item:@"Preview Typing" action:@selector(previewTyping:) key:@"" inMenu:moves];
     [self item:@"Review" action:@selector(review:) key:@"" inMenu:moves];
     [self item:@"Look Around" action:@selector(lookAround:) key:@"" inMenu:moves];
     [self item:@"Preview Walking Left  (Drag left)" action:@selector(walkLeft:) key:@"" inMenu:moves];
@@ -925,7 +949,7 @@ namespace {
 - (void)togglePauseIdle:(NSButton*)button {
     _pauseIdle = [button state] == NSControlStateValueOn;
     [[NSUserDefaults standardUserDefaults] setBool:_pauseIdle forKey:PauseIdlePreference];
-    if (!_hidden && _motion == Motion::Idle) [self idle];
+    if (!_hidden && _motion == Motion::Idle) [self resumeBackgroundMotion];
 }
 
 - (void)updateLoginControl {
@@ -965,6 +989,7 @@ namespace {
 - (void)showcase:(id)sender { (void)sender; [self cancelClick]; [self action:Moves::Showcase]; }
 - (void)clasp:(id)sender { (void)sender; [self cancelClick]; [self action:Clasp]; }
 - (void)work:(id)sender { (void)sender; [self cancelClick]; [self action:Work]; }
+- (void)previewTyping:(id)sender { (void)sender; [self cancelClick]; [self action:Moves::Typing]; }
 - (void)review:(id)sender { (void)sender; [self cancelClick]; [self action:Review]; }
 - (void)lookAround:(id)sender { (void)sender; [self cancelClick]; [self action:LookAround]; }
 - (void)walkLeft:(id)sender { (void)sender; [self cancelClick]; [self action:Moves::Left]; }
@@ -980,6 +1005,7 @@ namespace {
          "Right-click  ·  Sleep or wake\n"
          "Shift + click  ·  Wave\n"
          "⌘ + click  ·  Play all moves\n"
+         "Work Mode  ·  Keep typing until you turn it off\n"
          "Hold and drag  ·  Move the pet\n"
          "Shift + right-click  ·  Menu\n"
          "Esc  ·  Quit");
@@ -996,7 +1022,7 @@ namespace {
 
 int main() {
     @autoreleasepool {
-        LogStartup("Little Hippo 2.2.1 starting");
+        LogStartup("Little Hippo 2.3.0 starting");
         auto* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         __attribute__((objc_precise_lifetime)) HippoController* hippo = [HippoController new];

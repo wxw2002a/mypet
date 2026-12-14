@@ -28,6 +28,10 @@ On Windows, an existing startup entry for an earlier portable copy transfers to 
 
 Use the **Moves** submenu to play individual actions or choose **Play All Moves** for the full sequence. Hiding the pet stops its animation and releases cached frames. Size, behavior settings, and desktop position are saved per device.
 
+## Work Mode
+
+Toggle **Work Mode** in the pet menu to keep Little Hippo typing in its round glasses. It pauses with a tuft of frazzled fur, then gets back to the keyboard. The pet also returns to its keyboard after a move, a drag, or waking from sleep. Work Mode lasts for the current session. Choose **Moves → Preview Typing** to play the animation once.
+
 ## Build on Windows
 
 Install the Visual Studio C++ x64 build tools and Python 3 with Pillow, then run these commands from the repository root.

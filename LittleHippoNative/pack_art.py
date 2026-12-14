@@ -14,9 +14,10 @@ WORKSPACE = SOURCE.parent
 ATLAS = WORKSPACE / "assets/spritesheet.png"
 ATLAS_COUNTS = (6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8)
 STRIPS = (
-    WORKSPACE / "LittleHippoDesktop/art/belly-rub.png",
-    SOURCE / "art/stretch.png",
-    SOURCE / "art/sleep.png",
+    (WORKSPACE / "LittleHippoDesktop/art/belly-rub.png", 6),
+    (SOURCE / "art/stretch.png", 6),
+    (SOURCE / "art/sleep.png", 6),
+    (SOURCE / "art/typing.png", 8),
 )
 
 
@@ -46,6 +47,13 @@ def read_frames(path: Path, columns: int, row_counts: tuple[int, ...], first_row
     return frames
 
 
+def collect_frames() -> dict[int, Image.Image]:
+    frames = read_frames(ATLAS, 8, ATLAS_COUNTS)
+    for row, (strip, count) in enumerate(STRIPS, start=len(ATLAS_COUNTS)):
+        frames.update(read_frames(strip, count, (count,), first_row=row))
+    return frames
+
+
 def write_icon(idle: Image.Image, path: Path) -> None:
     pet = idle.crop(idle.getchannel("A").getbbox())
     size = 224
@@ -62,9 +70,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        frames = read_frames(ATLAS, 8, ATLAS_COUNTS)
-        for row, strip in enumerate(STRIPS, start=len(ATLAS_COUNTS)):
-            frames.update(read_frames(strip, 6, (6,), first_row=row))
+        frames = collect_frames()
     except (OSError, ValueError) as error:
         parser.exit(1, f"Cannot pack Little Hippo artwork: {error}\n")
 

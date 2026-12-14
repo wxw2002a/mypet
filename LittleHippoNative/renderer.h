@@ -191,8 +191,8 @@ private:
     void* dibPixels_ = nullptr;
     SIZE size_{};
     int presentedResource_ = 0;
-    // Six slots keep the idle and sleep loops warm without retaining other animations.
-    std::array<DecodedFrame, 6> cache_{};
+    // Keep looping poses warm while retaining the same byte limit for large sizes.
+    std::array<DecodedFrame, 8> cache_{};
     std::size_t cacheSlots_ = 0;
     std::uint64_t access_ = 0;
 };

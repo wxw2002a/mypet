@@ -30,11 +30,12 @@ namespace {
     constexpr unsigned DragPause = 190;
     constexpr UINT SizeInputLimit = 32;
 
-    enum class Motion { Idle, Action, Drag, LyingDown, Sleeping, Waking };
+    enum class Motion { Idle, Working, Action, Drag, LyingDown, Sleeping, Waking };
     enum class Click { Single, Double, Wave, Showcase, Wake };
     enum Command { MenuGreeting = 101, MenuJump, MenuStretch, MenuRub, MenuSleep,
                    MenuShowcase, MenuControls, MenuStartup, MenuExit, MenuSettings, MenuVisibility, MenuResetPosition,
-                   MenuWave, MenuRoll, MenuClasp, MenuWork, MenuReview, MenuLookAround, MenuWalkLeft, MenuWalkRight };
+                   MenuWave, MenuRoll, MenuClasp, MenuWork, MenuReview, MenuLookAround, MenuWalkLeft, MenuWalkRight,
+                   MenuWorkMode, MenuTyping };
 
     constexpr auto Roll = std::array{Clip{Moves::roll}};
     constexpr auto Clasp = std::array{Clip{Moves::clasp}};
@@ -59,6 +60,7 @@ namespace {
         {},
         {MenuClasp, L"Clasp Paws", Clasp},
         {MenuWork, L"Focused Work", Work},
+        {MenuTyping, L"Preview Typing", Moves::Typing},
         {MenuReview, L"Review", Review},
         {MenuLookAround, L"Look Around", LookAround},
         {MenuWalkLeft, L"Preview Walking Left  (Drag left)", Moves::Left},
@@ -276,6 +278,22 @@ namespace {
             if (pauseIdleMotion_) renderer_.TrimCache();
         }
 
+        void ResumeAmbientMotion() {
+            if (workMode_) Play(Moves::Typing, Motion::Working);
+            else Idle();
+        }
+
+        void ToggleWorkMode() {
+            workMode_ = !workMode_;
+            if (workMode_) {
+                SetPetVisible(true);
+                if (IsAsleep()) Wake();
+                else if (motion_ == Motion::Idle) ResumeAmbientMotion();
+            } else if (motion_ == Motion::Working) {
+                Idle();
+            }
+        }
+
         bool ShouldAnimate() const {
             return petVisible_ && (motion_ != Motion::Idle || !pauseIdleMotion_) &&
                 (motion_ != Motion::Drag || playlist_.data() != Moves::Idle.data());
@@ -298,10 +316,11 @@ namespace {
             } else if (motion_ == Motion::LyingDown) {
                 Play(Moves::Sleep, Motion::Sleeping);
                 return;
-            } else if (motion_ == Motion::Idle || motion_ == Motion::Sleeping || motion_ == Motion::Drag) {
+            } else if (motion_ == Motion::Idle || motion_ == Motion::Working || motion_ == Motion::Sleeping ||
+                motion_ == Motion::Drag) {
                 clip_ = frame_ = 0;
             } else {
-                Idle();
+                ResumeAmbientMotion();
                 return;
             }
             DrawPose();
@@ -392,7 +411,7 @@ namespace {
                 TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window_, 0};
                 trackingLeave_ = TrackMouseEvent(&tracking);
             }
-            if (motion_ != Motion::Idle || pendingClick_) return;
+            if ((motion_ != Motion::Idle && motion_ != Motion::Working) || pendingClick_) return;
 
             const auto size = renderer_.Size();
             const auto x = static_cast<double>(local.x) * PetSize::Cell.cx / size.cx;
@@ -490,7 +509,7 @@ namespace {
 
         void FinishDrag() {
             if (ConstrainPosition()) SavePosition();
-            Idle();
+            ResumeAmbientMotion();
         }
 
         void ResetPosition() {
@@ -868,6 +887,7 @@ namespace {
             AppendMenuW(menu, MF_STRING, MenuSettings, L"Settings\u2026");
             AppendMenuW(menu, MF_STRING, MenuVisibility, petVisible_ ? L"Hide Pet" : L"Show Pet");
             AppendMenuW(menu, MF_STRING, MenuResetPosition, L"Reset Position");
+            AppendMenuW(menu, MF_STRING | (workMode_ ? MF_CHECKED : MF_UNCHECKED), MenuWorkMode, L"Work Mode");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             if (const auto moves = CreatePopupMenu()) {
                 for (const auto& item : MoveItems) {
@@ -903,6 +923,7 @@ namespace {
             }
             switch (command) {
             case MenuShowcase: SetPetVisible(true); Play(Moves::Showcase); break;
+            case MenuWorkMode: ToggleWorkMode(); break;
             case MenuSettings: ShowSettings(); break;
             case MenuVisibility: SetPetVisible(!petVisible_); break;
             case MenuResetPosition: ResetPosition(); break;
@@ -919,6 +940,7 @@ namespace {
                     L"Ctrl + click  ·  Play all moves\n"
                     L"Hold and drag  ·  Move the pet\n"
                     L"Shift + right-click or tray icon  ·  Menu\n"
+                    L"Work Mode  ·  Continuous typing\n"
                     L"Settings  ·  Size, movement, display and startup\n"
                     L"Esc  ·  Exit", WindowTitle, MB_OK);
                 break;
@@ -940,6 +962,7 @@ namespace {
         bool mouseGestures_ = true;
         bool pauseIdleMotion_ = false;
         bool petVisible_ = true;
+        bool workMode_ = false;
         UINT dpi_ = 96;
         PetScale::Value sizeScale_ = PetScale::Default;
         bool restoredDefaultSize_ = false;

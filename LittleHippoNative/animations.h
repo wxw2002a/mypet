@@ -39,6 +39,12 @@ namespace Moves {
     inline constexpr auto rub = Row(11, std::array{140u, 140u, 180u, 180u, 140u, 220u});
     inline constexpr auto stretch = Row(12, std::array{150u, 170u, 230u, 260u, 170u, 220u});
     inline constexpr auto sleep = Row(13, std::array{520u, 330u, 440u, 610u, 440u, 480u});
+    inline constexpr auto typing = std::array{
+        Frame{Resource(14, 0), 430}, Frame{Resource(14, 1), 160}, Frame{Resource(14, 2), 170},
+        Frame{Resource(14, 3), 160}, Frame{Resource(14, 4), 205}, Frame{Resource(14, 2), 330},
+        Frame{Resource(14, 1), 140}, Frame{Resource(14, 2), 150}, Frame{Resource(14, 3), 155},
+        Frame{Resource(14, 4), 220}, Frame{Resource(14, 6), 100}, Frame{Resource(14, 7), 660},
+        Frame{Resource(14, 6), 130}, Frame{Resource(14, 5), 170}};
     inline constexpr auto lieDown = Row(5, std::array{110u, 160u, 180u});
     inline constexpr auto wakeUp = std::array{Frame{Resource(5, 2), 130}, Frame{Resource(5, 1), 140},
                                                Frame{Resource(5, 0), 140}};
@@ -53,8 +59,9 @@ namespace Moves {
     inline constexpr auto Stretch = std::array{Clip{stretch}};
     inline constexpr auto LieDown = std::array{Clip{lieDown}};
     inline constexpr auto Sleep = std::array{Clip{sleep}};
+    inline constexpr auto Typing = std::array{Clip{typing}};
     inline constexpr auto WakeUp = std::array{Clip{wakeUp}};
     inline constexpr auto Showcase = std::array{Clip{wave}, Clip{roll}, Clip{jump}, Clip{rub},
         Clip{stretch}, Clip{lieDown}, Clip{sleep}, Clip{wakeUp}, Clip{left}, Clip{right},
-        Clip{clasp}, Clip{work}, Clip{check}, Clip{lookA}, Clip{lookB}};
+        Clip{clasp}, Clip{work}, Clip{typing}, Clip{check}, Clip{lookA}, Clip{lookB}};
 }
